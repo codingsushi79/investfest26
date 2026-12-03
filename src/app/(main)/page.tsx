@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils";
 type Dashboard = {
   user: { id: string; username: string; balance: number };
   isOperator: boolean;
-  market: { open: boolean };
+  market: { open: boolean; phase: string };
   runs: Array<{ symbol: string; name: string; status: string }>;
   holdings: Array<{
     symbol: string;
@@ -59,12 +59,12 @@ function Landing() {
     {
       icon: Rocket,
       title: "Get in before the IPO",
-      body: "Back a company before it lists. What it raises is the cash it starts with.",
+      body: "Reserve shares before launch. Every company goes public at once, funded by what it raised.",
     },
     {
       icon: Factory,
-      title: "Run the company",
-      body: "As CEO, build factories across ten product lines. The stock is worth what you build.",
+      title: "Run a company",
+      body: "Owners build factories across ten product lines. The stock is worth what they build.",
     },
   ];
 
@@ -80,7 +80,7 @@ function Landing() {
           <span className="text-gradient">Watch it move.</span>
         </h1>
         <p className="max-w-xl text-lg text-muted-foreground">
-          {appConfig.title} is a market where prices come from real decisions: the factories CEOs build and
+          {appConfig.title} is a market where prices come from real decisions: the factories owners build and
           the trades everyone makes.
         </p>
         <div className="flex flex-wrap justify-center gap-3">
@@ -287,14 +287,14 @@ export default function DashboardPage() {
             </Card>
           )}
 
-          {featuresConfig.ipo && openIpos.length > 0 && (
+          {featuresConfig.ipo && data.market.phase === "IPO" && openIpos.length > 0 && (
             <Card className="ring-ipo/35">
               <CardHeader className="flex flex-row items-center justify-between">
                 <CardTitle className="flex items-center gap-2">
-                  <Rocket className="size-4 text-ipo" /> Open IPOs
+                  <Rocket className="size-4 text-ipo" /> The IPO is open
                 </CardTitle>
                 <Link href="/ipo" className="text-sm text-ipo hover:underline">
-                  Subscribe →
+                  Reserve →
                 </Link>
               </CardHeader>
               <CardContent className="flex flex-col gap-2">
@@ -336,11 +336,9 @@ export default function DashboardPage() {
                 ) : (
                   <>
                     <p className="text-sm text-muted-foreground">
-                      You don&apos;t run a company yet. Found one, raise money in an IPO, and build it up.
+                      You don&apos;t own a company. The operator assigns owners by email; if you should be running
+                      one, ask them to add yours.
                     </p>
-                    <Link href="/corp" className={buttonVariants({ variant: "outline" })}>
-                      Go to {appConfig.title} Corporate
-                    </Link>
                   </>
                 )}
               </CardContent>

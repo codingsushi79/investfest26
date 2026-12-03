@@ -102,17 +102,19 @@ export default function MarketsPage() {
         </Card>
       </div>
 
-      {featuresConfig.ipo && ipos.length > 0 && (
+      {featuresConfig.ipo && data?.phase === "IPO" && (
         <Link
           href="/ipo"
-          className="flex flex-wrap items-center gap-3 rounded-lg border border-ipo/30 bg-ipo/8 px-4 py-3 transition-colors hover:bg-ipo/12"
+          className="flex flex-wrap items-center gap-3 rounded-2xl bg-ipo/10 px-5 py-4 transition-colors hover:bg-ipo/15"
         >
-          <Rocket className="size-4 text-ipo" />
+          <Rocket className="size-5 text-ipo" />
           <span className="text-sm">
-            <span className="font-medium">{ipos.length} IPO{ipos.length === 1 ? "" : "s"} taking subscriptions:</span>{" "}
-            <span className="num text-muted-foreground">{ipos.map((c) => c.symbol).join(" · ")}</span>
+            <span className="font-semibold">The market hasn&apos;t launched yet.</span>{" "}
+            <span className="text-muted-foreground">
+              All {ipos.length} companies are in the IPO and go public together when the operator launches.
+            </span>
           </span>
-          <span className="ml-auto text-sm text-ipo">Get in before they list →</span>
+          <span className="ml-auto text-sm font-semibold text-ipo">Reserve shares →</span>
         </Link>
       )}
 
@@ -151,8 +153,8 @@ export default function MarketsPage() {
       ) : listed.length === 0 ? (
         <EmptyState
           icon={Search}
-          title={query ? "No matches" : "Nothing listed yet"}
-          description={query ? "Try another ticker or name." : "Companies appear here once they list."}
+          title={query ? "No matches" : "Nothing trading yet"}
+          description={query ? "Try another ticker or name." : "Every company starts trading together when the market launches."}
         />
       ) : (
         <Card className="py-0">
@@ -179,7 +181,7 @@ export default function MarketsPage() {
                         <span className="flex min-w-0 flex-col">
                           <span className="truncate font-medium group-hover:text-primary">{c.name}</span>
                           <span className="truncate text-xs text-muted-foreground">
-                            {c.sector ?? (c.ceo ? `CEO ${c.ceo}` : "No CEO")}
+                            {c.sector ?? (c.owners.length ? `Run by ${c.owners.join(", ")}` : "No owners yet")}
                             {c.isHalted && <Badge variant="destructive" className="ml-2">halted</Badge>}
                           </span>
                         </span>

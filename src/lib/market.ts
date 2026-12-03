@@ -24,7 +24,7 @@ import {
  *   price(t) = revert(anchor -> fair value, t - anchorAt) x wiggle(t)
  *
  * Nobody sets a price. Fair value comes from the business itself (treasury,
- * plant and earnings, all driven by what the CEO builds), trading volume
+ * plant and earnings, all driven by what its owners build), trading volume
  * pushes the price away from it in proportion to order size (see
  * market-math), and the price then drifts back toward it.
  */
@@ -35,7 +35,12 @@ export class MarketError extends Error {
   }
 }
 
-export type GameStateLike = { marketOpen: boolean; closedAt: Date | null };
+export type GameStateLike = {
+  phase: string;
+  marketOpen: boolean;
+  closedAt: Date | null;
+  launchedAt?: Date | null;
+};
 
 export function corpTuning(): CorpTuning {
   const c = getCorpConfig();
@@ -182,7 +187,7 @@ export async function getGameState(
   return client.gameState.upsert({
     where: { id: "game" },
     update: {},
-    create: { id: "game", marketOpen: true },
+    create: { id: "game", phase: "IPO", marketOpen: true },
   });
 }
 
@@ -196,7 +201,6 @@ export type MarketSnapshot = {
   sector: string | null;
   status: string;
   isHalted: boolean;
-  ceoId: string | null;
   price: number;
   fair: number;
   sharesOutstanding: number;
@@ -206,7 +210,6 @@ export type MarketSnapshot = {
   profitPerHour: number;
   ipoPrice: number | null;
   ipoMaxShares: number | null;
-  ipoMinRaise: number | null;
   noiseSeed: number;
 };
 
@@ -233,7 +236,6 @@ export async function loadMarket(now = new Date()) {
       sector: company.sector,
       status: company.status,
       isHalted: company.isHalted,
-      ceoId: company.ceoId,
       price,
       fair,
       sharesOutstanding: company.sharesOutstanding,
@@ -243,7 +245,6 @@ export async function loadMarket(now = new Date()) {
       profitPerHour: f.profitPerHour,
       ipoPrice: company.ipoPrice,
       ipoMaxShares: company.ipoMaxShares,
-      ipoMinRaise: company.ipoMinRaise,
       noiseSeed: company.noiseSeed,
     };
   });
@@ -601,6 +602,9 @@ export async function executeOrder(input: OrderInput): Promise<Fill> {
     async (tx) => {
       const now = new Date();
       const game = await getGameState(tx);
+      if (game.phase !== "LIVE") {
+        throw new MarketError("The market hasn't launched yet. Subscribe in the IPO instead.");
+      }
       if (!game.marketOpen) throw new MarketError("The market is closed");
 
       const company = await lockCompany(tx, { symbol: input.symbol });
@@ -796,6 +800,9 @@ export async function setMarketOpen(open: boolean) {
     async (tx) => {
       const now = new Date();
       const game = await getGameState(tx);
+      if (game.phase !== "LIVE") {
+        throw new MarketError("Launch the market from the IPO first");
+      }
       if (game.marketOpen === open) return game;
 
       if (!open) {

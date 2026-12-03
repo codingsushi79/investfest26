@@ -29,7 +29,7 @@ type Detail = {
     sector: string | null;
     status: string;
     isHalted: boolean;
-    ceo: string | null;
+    owners: string[];
     listedAt: string | null;
     ipoPrice: number | null;
   };
@@ -112,7 +112,7 @@ export default function StockPage({ params }: { params: Promise<{ symbol: string
           </div>
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{company.name}</h1>
           <p className="text-sm text-muted-foreground">
-            {company.ceo ? <>Run by <span className="text-foreground">{company.ceo}</span></> : "No CEO"}
+            {company.owners.length > 0 ? <>Run by <span className="text-foreground">{company.owners.join(", ")}</span></> : "No owners yet"}
             {company.listedAt && <> · listed {new Date(company.listedAt).toLocaleDateString()}</>}
           </p>
         </div>
@@ -133,9 +133,10 @@ export default function StockPage({ params }: { params: Promise<{ symbol: string
             <div className="flex items-start gap-3">
               <Rocket className="mt-0.5 size-5 text-ipo" />
               <div>
-                <p className="font-medium">{company.symbol} hasn&apos;t listed yet.</p>
+                <p className="font-medium">The market hasn&apos;t launched yet.</p>
                 <p className="text-sm text-muted-foreground">
-                  Subscribe to its IPO at {money(company.ipoPrice ?? quote.price)} a share. What it raises becomes its starting treasury.
+                  Reserve {company.symbol} in the IPO at {money(company.ipoPrice ?? quote.price)} a share. Every company
+                  lists at the same moment, and what each raises becomes its starting treasury.
                   {data.position && data.position.ipoShares > 0 && (
                     <> You have <span className="num text-foreground">{count(data.position.ipoShares)}</span> shares reserved.</>
                   )}

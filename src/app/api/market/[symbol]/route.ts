@@ -13,6 +13,7 @@ import {
   type Range,
 } from "@/lib/market";
 import { maxOrderShares, percentChange } from "@/lib/market-math";
+import { ownerNamesByCompany } from "@/lib/corp-server";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -33,11 +34,10 @@ export async function GET(
       where: { symbol: symbol.toUpperCase() },
       include: {
         factories: true,
-        ceo: { select: { username: true } },
         pressReleases: { orderBy: { createdAt: "desc" }, take: 5 },
       },
     });
-    if (!company || company.status === "CANCELLED") {
+    if (!company) {
       return NextResponse.json({ error: "Company not found" }, { status: 404 });
     }
 
@@ -52,7 +52,7 @@ export async function GET(
     const depth = depthFor(company);
     const { maxOrderMovePercent } = getMarketConfig();
 
-    const [series, tape, holders, position, subscription] = await Promise.all([
+    const [series, tape, holders, position, subscription, owners] = await Promise.all([
       company.status === "LISTED"
         ? getSeries(company, range, 120, price, now)
         : Promise.resolve([]),
@@ -76,6 +76,7 @@ export async function GET(
             where: { companyId_userId: { companyId: company.id, userId: user.id } },
           })
         : Promise.resolve(null),
+      ownerNamesByCompany([company.id]),
     ]);
 
     // Name the traders on the tape; firms trade under the firm's name.
@@ -106,7 +107,7 @@ export async function GET(
         sector: company.sector,
         status: company.status,
         isHalted: company.isHalted,
-        ceo: company.ceo?.username ?? null,
+        owners: owners.get(company.id) ?? [],
         listedAt: company.listedAt,
         ipoPrice: company.ipoPrice,
       },

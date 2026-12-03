@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth-utils";
 import { getFeaturesConfig } from "@/lib/config";
-import { isOperator } from "@/lib/corp-server";
+import { isOperator, ownedCompanyId } from "@/lib/corp-server";
 import { getCryptoBagsByUser } from "@/lib/crypto-data";
 import { getFirmStakesByUser } from "@/lib/firm-data";
 import { loadMarket } from "@/lib/market";
@@ -57,10 +57,14 @@ export async function GET() {
               include: { company: { select: { symbol: true, name: true } } },
             })
           : Promise.resolve([]),
-        prisma.company.findMany({
-          where: { ceoId: user.id },
-          select: { symbol: true, name: true, status: true },
-        }),
+        ownedCompanyId(user).then((id) =>
+          id
+            ? prisma.company.findMany({
+                where: { id },
+                select: { symbol: true, name: true, status: true },
+              })
+            : []
+        ),
         features.crypto ? getCryptoBagsByUser() : Promise.resolve(new Map()),
         features.firms ? getFirmStakesByUser() : Promise.resolve(new Map()),
       ]);
@@ -95,7 +99,7 @@ export async function GET() {
     return NextResponse.json({
       user: { id: user.id, username: user.username, balance: user.balance },
       isOperator: isOperator(user),
-      market: { open: market.game.marketOpen },
+      market: { open: market.game.marketOpen, phase: market.game.phase },
       runs,
       holdings: stockRows.sort((a, b) => b.value - a.value),
       crypto: myCrypto,

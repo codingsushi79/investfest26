@@ -36,7 +36,6 @@ model User {
   firmMemberships    FirmMembership[]
   newsPosts          NewsPost[]          @relation("NewsAuthor")
   firmNews           FirmNews[]          @relation("FirmNewsAuthor")
-  runsCompanies      Company[]           @relation("CompanyCEO")
   ipoSubscriptions   IpoSubscription[]
   pressReleases      PressRelease[]      @relation("PressAuthor")
 }
@@ -82,10 +81,8 @@ model Company {
   name        String
   description String?
   sector      String?
-  /// PRE_IPO (taking subscriptions), LISTED (trading), CANCELLED (IPO called off)
-  status      String   @default("LISTED")
-  /// The player who runs the company from the corporate dashboard.
-  ceoId       String?
+  /// PRE_IPO (in the game-wide IPO) or LISTED (trading)
+  status      String   @default("PRE_IPO")
   createdAt   DateTime @default(now())
 
   // ── Live market ────────────────────────────────────────────────────────
@@ -103,8 +100,6 @@ model Company {
   ipoPrice     Float?
   /// Most shares the IPO will sell; null means no cap.
   ipoMaxShares Int?
-  /// Least the IPO must raise before it can list.
-  ipoMinRaise  Float?
   listedAt     DateTime?
 
   // ── Corporate ──────────────────────────────────────────────────────────
@@ -114,7 +109,7 @@ model Company {
   lastAccruedAt   DateTime @default(now())
   lifetimeRevenue Float    @default(0)
 
-  ceo           User?             @relation("CompanyCEO", fields: [ceoId], references: [id], onDelete: SetNull)
+  owners        CompanyOwner[]
   prices        PricePoint[]
   holdings      Holding[]
   transactions  Transaction[]
@@ -127,7 +122,21 @@ model Company {
   pressReleases PressRelease[]
 
   @@index([status])
-  @@index([ceoId])
+}
+
+/// Who runs a company. The operator assigns emails; whoever signs in with
+/// one of them can use that company's corporate dashboard. A company can
+/// have several owners, and an email owns at most one company.
+model CompanyOwner {
+  id        String   @id @default(cuid())
+  companyId String
+  /// Stored lower-cased.
+  email     String   @unique
+  createdAt DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
 }
 
 /// Legacy per-period prices from before the live market. Read only: they were
@@ -489,6 +498,10 @@ model PressRelease {
 /// Site-wide switches the operator flips. Always exactly one row, id "game".
 model GameState {
   id         String    @id @default("game")
+  /// IPO: every company is taking subscriptions and nothing trades.
+  /// LIVE: the operator has launched, every company listed at once.
+  phase      String    @default("IPO")
+  launchedAt DateTime?
   marketOpen Boolean   @default(true)
   /// When the market last closed; production is frozen from then until it reopens.
   closedAt   DateTime?

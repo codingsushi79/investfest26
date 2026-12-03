@@ -1,9 +1,9 @@
 import { cache } from "react";
 import { prisma } from "./prisma";
-import { getFeaturesConfig } from "./config";
+import { getCorpConfig, getFeaturesConfig } from "./config";
 import { getFirmStakesByUser, type FirmStake } from "./firm-data";
 import { getCryptoBagsByUser, type CryptoBag } from "./crypto-data";
-import { getStockPrices, randomSeed, recordOpeningAnchor } from "./market";
+import { getStockPrices, randomSeed } from "./market";
 
 export const COMPANY_SYMBOLS = [
   { symbol: "HH", name: "Hazard Holdings" },
@@ -16,34 +16,35 @@ export const COMPANY_SYMBOLS = [
   { symbol: "TGOC", name: "Two Guys One Company" },
 ];
 
-const STARTING_PRICE = 100;
-const STARTING_SHARES = 100;
-
 /**
- * A brand-new game opens with the house companies already trading at $100,
- * each with a treasury worth exactly that, ready for a CEO to build with.
+ * A brand-new game opens in its IPO: every company taking subscriptions at
+ * the default offer price, waiting for the operator to assign owners and
+ * launch the market.
  */
 export const ensureSeedData = cache(async () => {
   const companyCount = await prisma.company.count();
   if (companyCount > 0) return;
 
+  const offer = getCorpConfig().defaultIpoPrice;
   await prisma.$transaction(async (tx) => {
-    const now = new Date();
     for (const company of COMPANY_SYMBOLS) {
-      const record = await tx.company.create({
+      await tx.company.create({
         data: {
           symbol: company.symbol,
           name: company.name,
-          status: "LISTED",
-          basePrice: STARTING_PRICE,
-          cash: STARTING_PRICE * STARTING_SHARES,
-          sharesOutstanding: STARTING_SHARES,
+          status: "PRE_IPO",
+          ipoPrice: offer,
+          basePrice: offer,
+          sharesOutstanding: 0,
           noiseSeed: randomSeed(),
-          listedAt: now,
         },
       });
-      await recordOpeningAnchor(tx, record.id, STARTING_PRICE, "ADJUST", "Opening price");
     }
+    await tx.gameState.upsert({
+      where: { id: "game" },
+      update: {},
+      create: { id: "game", phase: "IPO", marketOpen: true },
+    });
   });
 });
 

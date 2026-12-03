@@ -19,6 +19,7 @@ import {
   buildFactory,
   companyForManager,
   demolishFactory,
+  ownerNamesByCompany,
   payDividend,
   publishPressRelease,
 } from "@/lib/corp-server";
@@ -35,7 +36,7 @@ import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
-/** The CEO's view of their company. */
+/** The owners' view of their company. */
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ symbol: string }> }
@@ -53,7 +54,7 @@ export async function GET(
       where: { symbol },
       include: {
         factories: { orderBy: { createdAt: "asc" } },
-        ceo: { select: { username: true } },
+        owners: { select: { email: true } },
         ledger: { orderBy: { createdAt: "desc" }, take: 30 },
         pressReleases: { orderBy: { createdAt: "desc" }, take: 10 },
         subscriptions: { select: { shares: true, amount: true } },
@@ -70,7 +71,7 @@ export async function GET(
     const f = fundamentals(cash, company.factories, company.sharesOutstanding, tuning);
     const liveRate = profitRateAt(company.factories, nowMs, tuning);
 
-    const [holders, firmHolders] = await Promise.all([
+    const [holders, firmHolders, ownerNames] = await Promise.all([
       prisma.holding.findMany({
         where: { companyId: company.id, shares: { gt: 0 } },
         include: { user: { select: { username: true } } },
@@ -81,6 +82,7 @@ export async function GET(
         include: { firm: { select: { name: true } } },
         orderBy: { shares: "desc" },
       }),
+      ownerNamesByCompany([company.id]),
     ]);
     const heldShares =
       holders.reduce((s, h) => s + h.shares, 0) + firmHolders.reduce((s, h) => s + h.shares, 0);
@@ -93,17 +95,18 @@ export async function GET(
     return NextResponse.json({
       at: nowMs,
       open: game.marketOpen,
+      phase: game.phase,
       company: {
         symbol: company.symbol,
         name: company.name,
         description: company.description,
         sector: company.sector,
         status: company.status,
-        ceo: company.ceo?.username ?? null,
+        owners: ownerNames.get(company.id) ?? [],
+        invitedOwners: company.owners.length,
         listedAt: company.listedAt,
         ipoPrice: company.ipoPrice,
         ipoMaxShares: company.ipoMaxShares,
-        ipoMinRaise: company.ipoMinRaise,
         ipoRaised: company.subscriptions.reduce((s, x) => s + x.amount, 0),
         ipoShares: company.subscriptions.reduce((s, x) => s + x.shares, 0),
         ipoInvestors: company.subscriptions.length,

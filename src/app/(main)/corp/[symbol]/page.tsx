@@ -33,17 +33,18 @@ import { cn } from "@/lib/utils";
 type CorpDashboard = {
   at: number;
   open: boolean;
+  phase: string;
   company: {
     symbol: string;
     name: string;
     description: string | null;
     sector: string | null;
     status: string;
-    ceo: string | null;
+    owners: string[];
+    invitedOwners: number;
     listedAt: string | null;
     ipoPrice: number | null;
     ipoMaxShares: number | null;
-    ipoMinRaise: number | null;
     ipoRaised: number;
     ipoShares: number;
     ipoInvestors: number;
@@ -164,32 +165,12 @@ export default function CorporateDashboard({ params }: { params: Promise<{ symbo
     }
   }
 
-  async function ipo(action: "list" | "cancel") {
-    setBusy(action);
-    try {
-      const response = await fetch(`/api/ipo/${symbol}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error);
-      toast.success(result.message);
-      refresh();
-      refreshAll();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "That didn't work");
-    } finally {
-      setBusy(null);
-    }
-  }
-
   if (error === "HTTP 403" || error === "HTTP 404") {
     return (
       <EmptyState
         icon={Building2}
         title={error === "HTTP 403" ? "Not your company" : `No company called ${symbol}`}
-        description={error === "HTTP 403" ? "Only the CEO (or the operator) can open this dashboard." : "Check the ticker."}
+        description={error === "HTTP 403" ? "Only this company's owners (or the operator) can open this dashboard." : "Check the ticker."}
         action={{ href: "/corp", label: "Back to corporate" }}
       />
     );
@@ -223,11 +204,20 @@ export default function CorporateDashboard({ params }: { params: Promise<{ symbo
         eyebrow={
           <span className="flex items-center gap-2">
             <TickerBadge symbol={company.symbol} tone={listed ? "default" : "ipo"} />
-            <span>CEO dashboard</span>
+            <span>Owner dashboard</span>
           </span>
         }
         title={company.name}
-        description={company.description ?? undefined}
+        description={
+          <>
+            {company.description && <span className="block">{company.description}</span>}
+            <span className="text-sm">
+              {company.owners.length > 0 ? `Owners: ${company.owners.join(", ")}` : "No owners have signed up yet"}
+              {company.invitedOwners > company.owners.length &&
+                ` (${company.invitedOwners - company.owners.length} more invited)`}
+            </span>
+          </>
+        }
       >
         <MarketStatus open={data.open} />
         {listed && (
@@ -241,39 +231,23 @@ export default function CorporateDashboard({ params }: { params: Promise<{ symbo
         <Card className="ring-ipo/35">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <Rocket className="size-4 text-ipo" /> IPO book is open
+              <Rocket className="size-4 text-ipo" /> Waiting for the market to launch
             </CardTitle>
             <CardDescription>
-              Investors are subscribing at {money(company.ipoPrice ?? 0)} a share. When you list, they get their
-              shares and you get the cash. Factories unlock once you&apos;re listed.
+              Investors are reserving {company.symbol} at {money(company.ipoPrice ?? 0)} a share. When the operator
+              launches the market, every company lists at once: your investors get their shares and you get what
+              they paid as your treasury. Factories unlock then.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <Stat label="Raised" value={money(company.ipoRaised)} />
-              <Stat label="Shares" value={count(company.ipoShares)} hint={company.ipoMaxShares ? `of ${count(company.ipoMaxShares)}` : "no cap"} />
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+              <Stat label="Raised so far" value={money(company.ipoRaised)} />
+              <Stat label="Shares reserved" value={count(company.ipoShares)} hint={company.ipoMaxShares ? `of ${count(company.ipoMaxShares)}` : "no cap"} />
               <Stat label="Investors" value={count(company.ipoInvestors)} />
-              <Stat label="Minimum" value={company.ipoMinRaise ? money(company.ipoMinRaise) : "None"} />
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                onClick={() => ipo("list")}
-                disabled={!!busy || company.ipoShares === 0 || (!!company.ipoMinRaise && company.ipoRaised < company.ipoMinRaise)}
-                className="bg-ipo text-background hover:bg-ipo/90"
-              >
-                <Rocket data-icon="inline-start" /> {busy === "list" ? "Listing…" : `List ${company.symbol} now`}
-              </Button>
-              <Button
-                variant="destructive"
-                disabled={!!busy}
-                onClick={() => {
-                  if (window.confirm(`Cancel the ${company.symbol} IPO and refund everyone?`)) ipo("cancel");
-                }}
-              >
-                Cancel IPO
-              </Button>
-              <Link href="/ipo" className={buttonVariants({ variant: "ghost" })}>
-                See the book
+            <div>
+              <Link href="/ipo" className={buttonVariants({ variant: "outline" })}>
+                See the IPO
               </Link>
             </div>
           </CardContent>

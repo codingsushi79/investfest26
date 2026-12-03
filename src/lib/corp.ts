@@ -1,6 +1,6 @@
 /**
  * What a company can build. Pure data and arithmetic, shared by the corporate
- * dashboard and the server, so the costs a CEO sees are the costs they pay.
+ * dashboard and the server, so the costs an owner sees are the costs they pay.
  *
  * This is what sets a stock's value: nobody types in a price. Production
  * lands in the treasury every second the market is open, and fair value per

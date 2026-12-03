@@ -1,6 +1,7 @@
 import { getMarketConfig, getTradingConfig } from "./config";
 import { maxOrderShares } from "./market-math";
 import { getMarketStats, loadMarket } from "./market";
+import { ownerNamesByCompany } from "./corp-server";
 import { prisma } from "./prisma";
 
 /**
@@ -20,7 +21,7 @@ export type MarketFeedRow = {
   description: string | null;
   status: string;
   isHalted: boolean;
-  ceo: string | null;
+  owners: string[];
   price: number;
   fair: number;
   marketCap: number;
@@ -40,12 +41,13 @@ export type MarketFeedRow = {
     shares: number;
     investors: number;
     maxShares: number | null;
-    minRaise: number | null;
   };
 };
 
 export type MarketFeed = {
   at: number;
+  /** IPO before launch, LIVE after. */
+  phase: string;
   open: boolean;
   sellFeePercent: number;
   maxOrderMovePercent: number;
@@ -57,11 +59,8 @@ async function build(): Promise<MarketFeed> {
   const { companies, game } = await loadMarket(now);
   const visible = companies.filter((c) => c.status === "LISTED" || c.status === "PRE_IPO");
 
-  const [ceos, books] = await Promise.all([
-    prisma.user.findMany({
-      where: { id: { in: visible.map((c) => c.ceoId).filter((id): id is string => !!id) } },
-      select: { id: true, username: true },
-    }),
+  const [owners, books] = await Promise.all([
+    ownerNamesByCompany(visible.map((c) => c.id)),
     prisma.ipoSubscription.groupBy({
       by: ["companyId"],
       _sum: { amount: true, shares: true },
@@ -74,12 +73,12 @@ async function build(): Promise<MarketFeed> {
     new Map(visible.map((c) => [c.id, c.noiseSeed])),
     now
   );
-  const ceoName = new Map(ceos.map((u) => [u.id, u.username]));
   const bookBy = new Map(books.map((b) => [b.companyId, b]));
   const { maxOrderMovePercent } = getMarketConfig();
 
   return {
     at: now.getTime(),
+    phase: game.phase,
     open: game.marketOpen,
     sellFeePercent: 100 - getTradingConfig().sellToMarketPercentage,
     maxOrderMovePercent,
@@ -94,7 +93,7 @@ async function build(): Promise<MarketFeed> {
         description: c.description,
         status: c.status,
         isHalted: c.isHalted,
-        ceo: c.ceoId ? ceoName.get(c.ceoId) ?? null : null,
+        owners: owners.get(c.id) ?? [],
         price: c.price,
         fair: c.fair,
         marketCap: c.marketCap,
@@ -116,7 +115,6 @@ async function build(): Promise<MarketFeed> {
                 shares: book?._sum.shares ?? 0,
                 investors: book?._count._all ?? 0,
                 maxShares: c.ipoMaxShares,
-                minRaise: c.ipoMinRaise,
               }
             : null,
       };

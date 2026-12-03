@@ -1,23 +1,23 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { getCorpConfig } from "./config";
-import {
-  MarketError,
-  getGameState,
-  randomSeed,
-  recordOpeningAnchor,
-} from "./market";
+import { money } from "./format";
+import { MarketError, getGameState, recordOpeningAnchor } from "./market";
 
 /**
- * Before a company lists, anyone can subscribe to its IPO at a fixed offer
- * price. The cash is held in escrow. When the company lists, every
- * subscriber gets their shares and the company starts life with exactly what
- * was raised: that is its treasury, its share count, and its opening price.
+ * The game opens with one IPO for every company at once. While it runs,
+ * anyone can subscribe to any company at its offer price, with the cash held
+ * in escrow, and change their mind freely. When the operator launches the
+ * market, every company lists in the same moment: subscribers get their
+ * shares, each company starts with exactly what it raised, and trading opens
+ * for everyone together.
  */
 
-export const SYMBOL_PATTERN = /^[A-Z]{2,5}$/;
-
-export function normaliseSymbol(raw: string) {
-  return raw.trim().toUpperCase().replace(/^\$/, "");
+async function lockBySymbol(tx: Prisma.TransactionClient, symbol: string) {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM "Company" WHERE symbol = ${symbol} FOR UPDATE`;
+  if (rows.length === 0) throw new MarketError("Company not found", 404);
+  return tx.company.findUniqueOrThrow({ where: { id: rows[0].id } });
 }
 
 export async function subscribe(userId: string, symbol: string, shares: number) {
@@ -28,13 +28,9 @@ export async function subscribe(userId: string, symbol: string, shares: number) 
 
   return prisma.$transaction(async (tx) => {
     const game = await getGameState(tx);
-    if (!game.marketOpen) throw new MarketError("The market is closed");
+    if (game.phase !== "IPO") throw new MarketError("The IPO is over; buy on the market instead");
 
-    const rows = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM "Company" WHERE symbol = ${symbol} FOR UPDATE`;
-    if (rows.length === 0) throw new MarketError("Company not found", 404);
-    const company = await tx.company.findUniqueOrThrow({ where: { id: rows[0].id } });
-
+    const company = await lockBySymbol(tx, symbol);
     if (company.status !== "PRE_IPO" || !company.ipoPrice) {
       throw new MarketError(`${company.symbol} is not taking IPO subscriptions`);
     }
@@ -45,10 +41,8 @@ export async function subscribe(userId: string, symbol: string, shares: number) 
         _sum: { shares: true },
       });
       const left = company.ipoMaxShares - (taken._sum.shares ?? 0);
-      if (left <= 0) throw new MarketError("This IPO is fully subscribed");
-      if (count > left) {
-        throw new MarketError(`Only ${left} shares are left in this IPO`);
-      }
+      if (left <= 0) throw new MarketError(`${company.symbol}'s IPO is fully subscribed`);
+      if (count > left) throw new MarketError(`Only ${left} ${company.symbol} shares are left in the IPO`);
     }
 
     const amount = count * company.ipoPrice;
@@ -66,17 +60,13 @@ export async function subscribe(userId: string, symbol: string, shares: number) 
   });
 }
 
-/** Take back some or all of a subscription. Only possible before listing. */
+/** Take back some or all of a subscription, any time before launch. */
 export async function withdraw(userId: string, symbol: string, shares?: number) {
   return prisma.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM "Company" WHERE symbol = ${symbol} FOR UPDATE`;
-    if (rows.length === 0) throw new MarketError("Company not found", 404);
-    const company = await tx.company.findUniqueOrThrow({ where: { id: rows[0].id } });
-    if (company.status !== "PRE_IPO") {
-      throw new MarketError("The IPO is over; sell on the market instead");
-    }
+    const game = await getGameState(tx);
+    if (game.phase !== "IPO") throw new MarketError("The IPO is over; sell on the market instead");
 
+    const company = await lockBySymbol(tx, symbol);
     const sub = await tx.ipoSubscription.findUnique({
       where: { companyId_userId: { companyId: company.id, userId } },
     });
@@ -96,163 +86,133 @@ export async function withdraw(userId: string, symbol: string, shares?: number) 
         data: { shares: { decrement: count }, amount: { decrement: refund } },
       });
     }
-    await tx.user.update({
-      where: { id: userId },
-      data: { balance: { increment: refund } },
-    });
+    await tx.user.update({ where: { id: userId }, data: { balance: { increment: refund } } });
     return { refund, shares: count };
   });
 }
 
-/** Close the book, hand out shares, and start trading. */
-export async function listCompany(symbol: string, actorId: string) {
+/** The operator sets a company's offer price and share cap while its book is empty. */
+export async function setOffer(symbol: string, price: number, maxShares: number | null) {
+  const config = getCorpConfig();
+  if (!Number.isFinite(price) || price < config.minIpoPrice || price > config.maxIpoPrice) {
+    throw new MarketError(
+      `Offer price must be between ${money(config.minIpoPrice)} and ${money(config.maxIpoPrice)}`
+    );
+  }
+  if (maxShares !== null && (!Number.isInteger(maxShares) || maxShares < 1)) {
+    throw new MarketError("Share cap must be a whole number of at least 1");
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const game = await getGameState(tx);
+    if (game.phase !== "IPO") throw new MarketError("Offers can only change before launch");
+    const company = await lockBySymbol(tx, symbol);
+    const subs = await tx.ipoSubscription.aggregate({
+      where: { companyId: company.id },
+      _sum: { shares: true },
+      _count: { _all: true },
+    });
+    if (price !== company.ipoPrice && subs._count._all > 0) {
+      throw new MarketError("People have already subscribed at the current price");
+    }
+    if (maxShares !== null && maxShares < (subs._sum.shares ?? 0)) {
+      throw new MarketError(`${subs._sum.shares} shares are already subscribed`);
+    }
+    return tx.company.update({
+      where: { id: company.id },
+      data: { ipoPrice: price, basePrice: price, ipoMaxShares: maxShares },
+    });
+  });
+}
+
+export type LaunchResult = {
+  companies: Array<{ symbol: string; raised: number; shares: number; investors: number }>;
+};
+
+/**
+ * Close the IPO and list every company at once. Refused while any company
+ * has nobody in its book: a company with no shareholders has no share price.
+ */
+export async function launchMarket(actorId: string): Promise<LaunchResult> {
   return prisma.$transaction(
     async (tx) => {
-      const rows = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM "Company" WHERE symbol = ${symbol} FOR UPDATE`;
-      if (rows.length === 0) throw new MarketError("Company not found", 404);
-      const company = await tx.company.findUniqueOrThrow({ where: { id: rows[0].id } });
-      if (company.status !== "PRE_IPO" || !company.ipoPrice) {
-        throw new MarketError(`${company.symbol} is not in its IPO`);
-      }
+      const game = await getGameState(tx);
+      if (game.phase !== "IPO") throw new MarketError("The market has already launched");
 
-      const subs = await tx.ipoSubscription.findMany({ where: { companyId: company.id } });
-      const shares = subs.reduce((sum, s) => sum + s.shares, 0);
-      const raised = subs.reduce((sum, s) => sum + s.amount, 0);
+      await tx.$queryRaw`SELECT id FROM "Company" WHERE status = 'PRE_IPO' FOR UPDATE`;
+      const companies = await tx.company.findMany({
+        where: { status: "PRE_IPO" },
+        include: { subscriptions: true },
+        orderBy: { symbol: "asc" },
+      });
+      if (companies.length === 0) throw new MarketError("There are no companies to list");
 
-      if (shares === 0) throw new MarketError("Nobody has subscribed yet");
-      if (company.ipoMinRaise && raised + 1e-6 < company.ipoMinRaise) {
+      const empty = companies.filter((c) => c.subscriptions.length === 0).map((c) => c.symbol);
+      if (empty.length > 0) {
         throw new MarketError(
-          `The IPO has raised $${raised.toFixed(2)} of the $${company.ipoMinRaise.toFixed(2)} it needs`
+          `Nobody has subscribed to ${empty.join(", ")} yet. Every company needs at least one investor to list.`
         );
       }
 
-      for (const sub of subs) {
-        await tx.holding.upsert({
-          where: { userId_companyId: { userId: sub.userId, companyId: company.id } },
-          update: { shares: { increment: sub.shares } },
-          create: { userId: sub.userId, companyId: company.id, shares: sub.shares },
-        });
-        await tx.transaction.create({
+      const now = new Date();
+      const result: LaunchResult = { companies: [] };
+
+      for (const company of companies) {
+        const subs = company.subscriptions;
+        const shares = subs.reduce((sum, s) => sum + s.shares, 0);
+        const raised = subs.reduce((sum, s) => sum + s.amount, 0);
+        const price = raised / shares;
+
+        for (const sub of subs) {
+          await tx.holding.upsert({
+            where: { userId_companyId: { userId: sub.userId, companyId: company.id } },
+            update: { shares: { increment: sub.shares } },
+            create: { userId: sub.userId, companyId: company.id, shares: sub.shares },
+          });
+          await tx.transaction.create({
+            data: {
+              userId: sub.userId,
+              companyId: company.id,
+              type: "BUY",
+              shares: sub.shares,
+              price: sub.amount / sub.shares,
+            },
+          });
+        }
+
+        await tx.company.update({
+          where: { id: company.id },
           data: {
-            userId: sub.userId,
-            companyId: company.id,
-            type: "BUY",
-            shares: sub.shares,
-            price: sub.amount / sub.shares,
+            status: "LISTED",
+            listedAt: now,
+            cash: raised,
+            sharesOutstanding: shares,
+            basePrice: price,
+            priceAnchorAt: now,
+            lastAccruedAt: now,
           },
         });
+        await tx.companyLedger.create({
+          data: {
+            companyId: company.id,
+            kind: "IPO",
+            amount: raised,
+            note: `${shares} shares to ${subs.length} investor${subs.length === 1 ? "" : "s"} at ${money(price)}`,
+            actorId,
+          },
+        });
+        await recordOpeningAnchor(tx, company.id, price, "IPO", "Listed", raised);
+        result.companies.push({ symbol: company.symbol, raised, shares, investors: subs.length });
       }
-      await tx.ipoSubscription.deleteMany({ where: { companyId: company.id } });
 
-      const now = new Date();
-      const price = raised / shares;
-      await tx.company.update({
-        where: { id: company.id },
-        data: {
-          status: "LISTED",
-          listedAt: now,
-          cash: raised,
-          sharesOutstanding: shares,
-          basePrice: price,
-          priceAnchorAt: now,
-          lastAccruedAt: now,
-        },
+      await tx.ipoSubscription.deleteMany({});
+      await tx.gameState.update({
+        where: { id: "game" },
+        data: { phase: "LIVE", launchedAt: now, marketOpen: true, closedAt: null },
       });
-      await tx.companyLedger.create({
-        data: {
-          companyId: company.id,
-          kind: "IPO",
-          amount: raised,
-          note: `${shares} shares to ${subs.length} investor${subs.length === 1 ? "" : "s"} at $${price.toFixed(2)}`,
-          actorId,
-        },
-      });
-      await recordOpeningAnchor(tx, company.id, price, "IPO", "Listed", raised);
 
-      return { raised, shares, investors: subs.length, price };
+      return result;
     },
-    { timeout: 30_000 }
+    { timeout: 60_000 }
   );
-}
-
-/** Call the IPO off and give everyone their money back. */
-export async function cancelIpo(symbol: string) {
-  return prisma.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM "Company" WHERE symbol = ${symbol} FOR UPDATE`;
-    if (rows.length === 0) throw new MarketError("Company not found", 404);
-    const company = await tx.company.findUniqueOrThrow({ where: { id: rows[0].id } });
-    if (company.status !== "PRE_IPO") throw new MarketError("Only an open IPO can be cancelled");
-
-    const subs = await tx.ipoSubscription.findMany({ where: { companyId: company.id } });
-    for (const sub of subs) {
-      await tx.user.update({
-        where: { id: sub.userId },
-        data: { balance: { increment: sub.amount } },
-      });
-    }
-    await tx.ipoSubscription.deleteMany({ where: { companyId: company.id } });
-    await tx.company.update({ where: { id: company.id }, data: { status: "CANCELLED" } });
-    return { refunded: subs.reduce((sum, s) => sum + s.amount, 0), investors: subs.length };
-  });
-}
-
-export type NewCompanyInput = {
-  symbol: string;
-  name: string;
-  description?: string;
-  sector?: string;
-  ipoPrice?: number;
-  ipoMaxShares?: number | null;
-  ipoMinRaise?: number | null;
-  ceoId?: string | null;
-};
-
-/** Open a new company's IPO book. */
-export async function createCompany(input: NewCompanyInput) {
-  const config = getCorpConfig();
-  const symbol = normaliseSymbol(input.symbol);
-  if (!SYMBOL_PATTERN.test(symbol)) {
-    throw new MarketError("Ticker must be 2 to 5 letters");
-  }
-  const name = input.name.trim();
-  if (name.length < 2 || name.length > 60) {
-    throw new MarketError("Name must be 2 to 60 characters");
-  }
-
-  const ipoPrice = input.ipoPrice ?? config.defaultIpoPrice;
-  if (ipoPrice < config.minIpoPrice || ipoPrice > config.maxIpoPrice) {
-    throw new MarketError(
-      `Offer price must be between $${config.minIpoPrice} and $${config.maxIpoPrice}`
-    );
-  }
-  if (input.ipoMaxShares != null && input.ipoMaxShares < 1) {
-    throw new MarketError("Share cap must be at least 1");
-  }
-  if (input.ipoMinRaise != null && input.ipoMinRaise < 0) {
-    throw new MarketError("Minimum raise cannot be negative");
-  }
-
-  const taken = await prisma.company.findFirst({
-    where: { OR: [{ symbol }, { name: { equals: name, mode: "insensitive" } }] },
-  });
-  if (taken) throw new MarketError("That ticker or name is taken");
-
-  return prisma.company.create({
-    data: {
-      symbol,
-      name,
-      description: input.description?.trim() || null,
-      sector: input.sector?.trim() || null,
-      status: "PRE_IPO",
-      ceoId: input.ceoId ?? null,
-      ipoPrice,
-      ipoMaxShares: input.ipoMaxShares ?? null,
-      ipoMinRaise: input.ipoMinRaise ?? null,
-      basePrice: ipoPrice,
-      sharesOutstanding: 0,
-      noiseSeed: randomSeed(),
-    },
-  });
 }

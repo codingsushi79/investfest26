@@ -14,7 +14,7 @@ import { MarketError, changeCompany, corpTuning } from "./market";
 import type { User } from "./auth-utils";
 
 /**
- * Everything a CEO can do to their company. This is what moves a stock's
+ * Everything an owner can do to their company. This is what moves a stock's
  * fair value: each action books production up to now, changes the treasury
  * or the plant, and re-anchors the share price so the market starts drifting
  * toward the new fair value.
@@ -24,19 +24,53 @@ export function isOperator(user: Pick<User, "username"> | null) {
   return !!user && user.username === (process.env.OP_USERNAME || authConfig.operatorUsername);
 }
 
-/** The company, if this user may run it: its CEO, or the operator. */
+export function normaliseEmail(email: string) {
+  return email.trim().toLowerCase();
+}
+
+/** The company this user's email owns, if any. An email owns at most one. */
+export async function ownedCompanyId(user: Pick<User, "email">) {
+  if (!user.email) return null;
+  const owner = await prisma.companyOwner.findUnique({
+    where: { email: normaliseEmail(user.email) },
+    select: { companyId: true },
+  });
+  return owner?.companyId ?? null;
+}
+
+/** The company, if this user may run it: one of its owners, or the operator. */
 export async function companyForManager(user: User, symbol: string) {
   const company = await prisma.company.findUnique({ where: { symbol } });
   if (!company) throw new MarketError("Company not found", 404);
-  if (company.ceoId !== user.id && !isOperator(user)) {
-    throw new MarketError("Only this company's CEO can do that", 403);
+  if (!isOperator(user) && (await ownedCompanyId(user)) !== company.id) {
+    throw new MarketError("Only this company's owners can do that", 403);
   }
   return company;
 }
 
+/** Usernames of the owners who have signed up, by company id. */
+export async function ownerNamesByCompany(companyIds: string[]) {
+  const owners = await prisma.companyOwner.findMany({
+    where: { companyId: { in: companyIds } },
+    select: { companyId: true, email: true },
+  });
+  const users = await prisma.user.findMany({
+    where: { email: { in: owners.map((o) => o.email), mode: "insensitive" } },
+    select: { email: true, username: true },
+  });
+  const byEmail = new Map(users.map((u) => [normaliseEmail(u.email ?? ""), u.username]));
+  const names = new Map<string, string[]>();
+  for (const o of owners) {
+    const name = byEmail.get(o.email);
+    if (!name) continue;
+    names.set(o.companyId, [...(names.get(o.companyId) ?? []), name]);
+  }
+  return names;
+}
+
 function requireListed(status: string) {
   if (status !== "LISTED") {
-    throw new MarketError("The company has to be listed first");
+    throw new MarketError("Factories open once the market launches");
   }
 }
 

@@ -28,7 +28,6 @@ const clientConfigSchema = z.object({
     firmNewsEmail: z.boolean().default(true),
     ipo: z.boolean().default(true),
     corporate: z.boolean().default(true),
-    companyFounding: z.boolean().default(true),
   }),
   auth: z.object({
     operatorUsername: z.string().default('operator'),
@@ -68,17 +67,17 @@ const serverConfigSchema = z.object({
   market: z.object({
     // Shares it takes to move a price by a factor of e, per share outstanding.
     // Lower makes every order move the price more.
-    depthFactor: z.number().positive().default(1.5),
+    depthFactor: z.number().positive().default(3),
     // Floor on that depth, so a thinly held company is not a toy.
-    minDepth: z.number().positive().default(250),
+    minDepth: z.number().positive().default(600),
     // How fast a pushed price drifts back to fair value.
-    reversionHalfLifeMinutes: z.number().positive().default(60),
+    reversionHalfLifeMinutes: z.number().positive().default(30),
     // Size of the minute-to-minute wiggle, in percent. Keep it well under the
     // sell fee or the wiggle alone becomes something to trade.
-    noisePercent: z.number().min(0).max(10).default(0.6),
+    noisePercent: z.number().min(0).max(10).default(0.25),
     noiseStepSeconds: z.number().positive().default(15),
     // Largest price move one order may cause, in percent.
-    maxOrderMovePercent: z.number().positive().max(500).default(20),
+    maxOrderMovePercent: z.number().positive().max(500).default(10),
     minPrice: z.number().positive().default(0.01),
   }),
   corp: z.object({
@@ -88,7 +87,6 @@ const serverConfigSchema = z.object({
     earningsMultipleHours: z.number().min(0).default(12),
     // Share of money sunk into plant that counts as book value.
     salvagePercent: z.number().min(0).max(100).default(50),
-    maxCompaniesPerFounder: z.number().int().min(0).default(1),
     defaultIpoPrice: z.number().positive().default(10),
     minIpoPrice: z.number().positive().default(1),
     maxIpoPrice: z.number().positive().default(1000),
@@ -124,7 +122,6 @@ const serverConfigSchema = z.object({
     firmNewsEmail: z.boolean().default(true),
     ipo: z.boolean().default(true),
     corporate: z.boolean().default(true),
-    companyFounding: z.boolean().default(true),
   }),
   auth: z.object({
     operatorUsername: z.string().default('operator'),
@@ -167,7 +164,6 @@ function loadClientConfig() {
       firmNewsEmail: process.env.NEXT_PUBLIC_FEATURE_FIRM_NEWS_EMAIL !== 'false',
       ipo: process.env.NEXT_PUBLIC_FEATURE_IPO !== 'false',
       corporate: process.env.NEXT_PUBLIC_FEATURE_CORPORATE !== 'false',
-      companyFounding: process.env.NEXT_PUBLIC_FEATURE_COMPANY_FOUNDING !== 'false',
     },
     auth: {
       operatorUsername: process.env.NEXT_PUBLIC_OP_USERNAME || 'operator',
@@ -214,14 +210,14 @@ function loadServerConfig() {
       historyPoints: parseInt(process.env.CRYPTO_HISTORY_POINTS || '60'),
     },
     market: {
-      depthFactor: parseFloat(process.env.MARKET_DEPTH_FACTOR || '1.5'),
-      minDepth: parseFloat(process.env.MARKET_MIN_DEPTH || '250'),
+      depthFactor: parseFloat(process.env.MARKET_DEPTH_FACTOR || '3'),
+      minDepth: parseFloat(process.env.MARKET_MIN_DEPTH || '600'),
       reversionHalfLifeMinutes: parseFloat(
-        process.env.MARKET_REVERSION_HALF_LIFE_MINUTES || '60'
+        process.env.MARKET_REVERSION_HALF_LIFE_MINUTES || '30'
       ),
-      noisePercent: parseFloat(process.env.MARKET_NOISE_PERCENT || '0.6'),
+      noisePercent: parseFloat(process.env.MARKET_NOISE_PERCENT || '0.25'),
       noiseStepSeconds: parseFloat(process.env.MARKET_NOISE_STEP_SECONDS || '15'),
-      maxOrderMovePercent: parseFloat(process.env.MARKET_MAX_ORDER_MOVE_PERCENT || '20'),
+      maxOrderMovePercent: parseFloat(process.env.MARKET_MAX_ORDER_MOVE_PERCENT || '10'),
       minPrice: parseFloat(process.env.MARKET_MIN_PRICE || '0.01'),
     },
     corp: {
@@ -229,7 +225,6 @@ function loadServerConfig() {
       buildTimeMultiplier: parseFloat(process.env.CORP_BUILD_TIME_MULTIPLIER || '1'),
       earningsMultipleHours: parseFloat(process.env.CORP_EARNINGS_MULTIPLE_HOURS || '12'),
       salvagePercent: parseFloat(process.env.CORP_SALVAGE_PERCENT || '50'),
-      maxCompaniesPerFounder: parseInt(process.env.CORP_MAX_COMPANIES_PER_FOUNDER || '1'),
       defaultIpoPrice: parseFloat(process.env.IPO_DEFAULT_PRICE || '10'),
       minIpoPrice: parseFloat(process.env.IPO_MIN_PRICE || '1'),
       maxIpoPrice: parseFloat(process.env.IPO_MAX_PRICE || '1000'),
@@ -263,7 +258,6 @@ function loadServerConfig() {
       firmNewsEmail: process.env.FEATURE_FIRM_NEWS_EMAIL !== 'false',
       ipo: process.env.FEATURE_IPO !== 'false',
       corporate: process.env.FEATURE_CORPORATE !== 'false',
-      companyFounding: process.env.FEATURE_COMPANY_FOUNDING !== 'false',
     },
     auth: {
       operatorUsername: process.env.OP_USERNAME || 'operator',

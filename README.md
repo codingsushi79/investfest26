@@ -9,8 +9,8 @@ A fully configurable stock trading simulation game built for Vercel. Operators c
 - **Flexible Trading**: Configurable sell-to-market percentage and starting balance
 - **User Management**: Registration and authentication
 - **Live Market**: Prices that react to every order and drift back to fair value
-- **IPOs**: Fund companies before they list; the raise becomes their treasury
-- **Corporate Dashboard**: CEOs build factories, pay dividends, publish press releases
+- **One shared IPO**: Every company goes public at once; each raise becomes a treasury
+- **Corporate Dashboard**: Owners the operator assigns build factories, pay dividends, publish press releases
 - **Trading System**: Market orders with price impact, plus peer-to-peer offers
 - **Leaderboards**: Portfolio value rankings
 - **Admin Controls**: Price updates, user management, and event controls
@@ -94,7 +94,7 @@ npm install
 npx prisma generate
 npx prisma migrate dev
 ```
-On first run the app seeds the 8 house companies, trading at $100.
+On first run the app seeds the 8 house companies into the IPO.
 
 ### Development
 ```bash
@@ -119,41 +119,47 @@ every request agrees on it.
 Nobody sets a price, not even the operator. **Fair value per share** =
 (treasury + half of what's been spent on factories +
 `CORP_EARNINGS_MULTIPLE_HOURS` of committed profit) ÷ shares outstanding, so a
-stock is worth what its CEO builds, and trading volume moves it around that.
+stock is worth what its owners build, and trading volume moves it around that.
 
-### IPOs
-A company starts life in its IPO. Players subscribe at a fixed offer price and
-their cash is held in escrow (it still counts toward their portfolio, and they
-can withdraw before listing). When the CEO or operator lists it, subscribers get
-their shares and the company's treasury is exactly what was raised.
+### One IPO for every company
+A game starts in its IPO. Every company takes subscriptions at its offer
+price at the same time; players' cash is held in escrow (it still counts
+toward their portfolio) and they can withdraw until launch. When the operator
+launches the market, every company lists in the same moment: subscribers get
+their shares, each company's treasury is exactly what it raised, and trading
+opens for everyone together. Launch is refused while any company has no
+investors.
 
-### Corporate dashboard (`/corp`)
-The CEO spends the treasury on factories for ten product lines (putty,
-hoodies, earbuds, glasses, fireflies, learning, cloud, hoverboards, skybikes,
-mooncheese), from cheap and quick to expensive and lucrative. Factories take time
-to build, then earn every second the market is open. CEOs can upgrade and sell sites, pay dividends to
-every shareholder (the price drops by the dividend), and publish press releases.
-Players can found one company each (`CORP_MAX_COMPANIES_PER_FOUNDER`).
+### Owners and the corporate dashboard (`/corp`)
+Companies can't be created by players. The operator assigns owners by email,
+and a company can have several. Whoever signs in with an owner's email runs
+that company: they spend the treasury on factories for ten product lines
+(putty, hoodies, earbuds, glasses, fireflies, learning, cloud, hoverboards,
+skybikes, mooncheese), upgrade or sell them, pay dividends, and publish press
+releases. Factories take time to build, then earn every second the market is
+open.
 
 ### Operator console (`/admin`)
-- Open or close the market. Closed means no trading, no IPO subscriptions, and
-  production paused; build timers resume where they left off.
-- Grant or fine a treasury, halt a stock, assign a CEO.
-- Add companies: open an IPO book, or list one directly at a chosen price.
+- Assign and remove owner emails for each company.
+- During the IPO: set each company's offer price and share cap, then launch
+  the market.
+- After launch: open or close the market (closed means no trading and no
+  production; build timers resume where they left off), grant or fine a
+  treasury, and halt a stock.
 
 ### Upgrading an existing game
-`prisma migrate deploy` keeps each company's current price and turns its market
-value (price × shares) into its treasury, so the price is unchanged but now
-backed by cash a CEO can build with. Old period prices become chart history.
-Assign CEOs from the operator console.
+`prisma migrate deploy` brings an existing database up to date. A game where
+nobody holds shares yet is put into the shared IPO; one already under way
+keeps trading, with each company's market value as its treasury. Assign owners
+from the operator console.
 
 ## Pages
 
 - `/` - Dashboard: net worth, positions with P&L, movers, open IPOs
 - `/markets` - Every listed stock, live, with sparklines and volume
 - `/markets/[symbol]` - Chart, order ticket, time & sales, fundamentals
-- `/ipo` - Open IPO books
-- `/corp` and `/corp/[symbol]` - Found a company, and the CEO dashboard
+- `/ipo` - The shared IPO, before the market launches
+- `/corp` and `/corp/[symbol]` - The owner dashboard for your company
 - `/admin` - Operator console
 - `/leaderboard`, `/portfolios`, `/offers`, `/crypto`, `/firms`, `/news`, `/profile`
 - `/signin` - Authentication page for login/registration (if enabled)
