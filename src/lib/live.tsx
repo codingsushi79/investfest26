@@ -134,8 +134,12 @@ export type LiveResult<T> = {
  * Subscribe to an endpoint. Returns its latest value and re-renders whenever
  * a poll brings something new. Pass `null` to opt out (e.g. feature disabled).
  */
-export function useLive<T>(url: string | null): LiveResult<T> {
+export function useLive<T>(
+  url: string | null,
+  options: { intervalMs?: number } = {}
+): LiveResult<T> {
   const store = useContext(LiveContext);
+  const intervalMs = options.intervalMs;
   const [, forceRender] = useState(0);
 
   if (!store) {
@@ -155,7 +159,7 @@ export function useLive<T>(url: string | null): LiveResult<T> {
         if (document.visibilityState === "visible") {
           void fetchInto(store, url);
         }
-      }, store.intervalMs);
+      }, intervalMs ?? store.intervalMs);
     }
 
     if (entry.data === undefined && !entry.inFlight) {
@@ -170,7 +174,7 @@ export function useLive<T>(url: string | null): LiveResult<T> {
         entry.timer = null;
       }
     };
-  }, [store, url]);
+  }, [store, url, intervalMs]);
 
   const refresh = useCallback(() => {
     if (url) void fetchInto(store, url);

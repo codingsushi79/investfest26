@@ -26,6 +26,9 @@ const clientConfigSchema = z.object({
     newsEmail: z.boolean().default(true),
     firmNews: z.boolean().default(true),
     firmNewsEmail: z.boolean().default(true),
+    ipo: z.boolean().default(true),
+    corporate: z.boolean().default(true),
+    companyFounding: z.boolean().default(true),
   }),
   auth: z.object({
     operatorUsername: z.string().default('operator'),
@@ -42,7 +45,6 @@ const serverConfigSchema = z.object({
   trading: z.object({
     sellToMarketPercentage: z.number().min(0).max(100).default(90),
     startingBalance: z.number().positive().default(1000),
-    maxTradingPeriod: z.string().default('Y5 Q4'),
   }),
   crypto: z.object({
     // How often the autonomous price walk takes a step, in seconds.
@@ -62,6 +64,34 @@ const serverConfigSchema = z.object({
     maxCoins: z.number().int().positive().default(50),
     // How many historical ticks the price chart renders.
     historyPoints: z.number().int().positive().default(60),
+  }),
+  market: z.object({
+    // Shares it takes to move a price by a factor of e, per share outstanding.
+    // Lower makes every order move the price more.
+    depthFactor: z.number().positive().default(1.5),
+    // Floor on that depth, so a thinly held company is not a toy.
+    minDepth: z.number().positive().default(250),
+    // How fast a pushed price drifts back to fair value.
+    reversionHalfLifeMinutes: z.number().positive().default(60),
+    // Size of the minute-to-minute wiggle, in percent. Keep it well under the
+    // sell fee or the wiggle alone becomes something to trade.
+    noisePercent: z.number().min(0).max(10).default(0.6),
+    noiseStepSeconds: z.number().positive().default(15),
+    // Largest price move one order may cause, in percent.
+    maxOrderMovePercent: z.number().positive().max(500).default(20),
+    minPrice: z.number().positive().default(0.01),
+  }),
+  corp: z.object({
+    profitMultiplier: z.number().min(0).default(1),
+    buildTimeMultiplier: z.number().min(0).default(1),
+    // Hours of committed profit counted in fair value.
+    earningsMultipleHours: z.number().min(0).default(12),
+    // Share of money sunk into plant that counts as book value.
+    salvagePercent: z.number().min(0).max(100).default(50),
+    maxCompaniesPerFounder: z.number().int().min(0).default(1),
+    defaultIpoPrice: z.number().positive().default(10),
+    minIpoPrice: z.number().positive().default(1),
+    maxIpoPrice: z.number().positive().default(1000),
   }),
   firms: z.object({
     // Percentage of a client deposit the firm may keep as a fee.
@@ -92,6 +122,9 @@ const serverConfigSchema = z.object({
     newsEmail: z.boolean().default(true),
     firmNews: z.boolean().default(true),
     firmNewsEmail: z.boolean().default(true),
+    ipo: z.boolean().default(true),
+    corporate: z.boolean().default(true),
+    companyFounding: z.boolean().default(true),
   }),
   auth: z.object({
     operatorUsername: z.string().default('operator'),
@@ -132,6 +165,9 @@ function loadClientConfig() {
       newsEmail: process.env.NEXT_PUBLIC_FEATURE_NEWS_EMAIL !== 'false',
       firmNews: process.env.NEXT_PUBLIC_FEATURE_FIRM_NEWS !== 'false',
       firmNewsEmail: process.env.NEXT_PUBLIC_FEATURE_FIRM_NEWS_EMAIL !== 'false',
+      ipo: process.env.NEXT_PUBLIC_FEATURE_IPO !== 'false',
+      corporate: process.env.NEXT_PUBLIC_FEATURE_CORPORATE !== 'false',
+      companyFounding: process.env.NEXT_PUBLIC_FEATURE_COMPANY_FOUNDING !== 'false',
     },
     auth: {
       operatorUsername: process.env.NEXT_PUBLIC_OP_USERNAME || 'operator',
@@ -160,7 +196,6 @@ function loadServerConfig() {
     trading: {
       sellToMarketPercentage: parseFloat(process.env.SELL_TO_MARKET_PERCENTAGE || '90'),
       startingBalance: parseFloat(process.env.STARTING_BALANCE || '1000'),
-      maxTradingPeriod: process.env.MAX_TRADING_PERIOD || 'Y5 Q4',
     },
     crypto: {
       tickSeconds: parseFloat(process.env.CRYPTO_TICK_SECONDS || '60'),
@@ -177,6 +212,27 @@ function loadServerConfig() {
       sellFeePercentage: parseFloat(process.env.CRYPTO_SELL_FEE_PERCENTAGE || '0'),
       maxCoins: parseInt(process.env.CRYPTO_MAX_COINS || '50'),
       historyPoints: parseInt(process.env.CRYPTO_HISTORY_POINTS || '60'),
+    },
+    market: {
+      depthFactor: parseFloat(process.env.MARKET_DEPTH_FACTOR || '1.5'),
+      minDepth: parseFloat(process.env.MARKET_MIN_DEPTH || '250'),
+      reversionHalfLifeMinutes: parseFloat(
+        process.env.MARKET_REVERSION_HALF_LIFE_MINUTES || '60'
+      ),
+      noisePercent: parseFloat(process.env.MARKET_NOISE_PERCENT || '0.6'),
+      noiseStepSeconds: parseFloat(process.env.MARKET_NOISE_STEP_SECONDS || '15'),
+      maxOrderMovePercent: parseFloat(process.env.MARKET_MAX_ORDER_MOVE_PERCENT || '20'),
+      minPrice: parseFloat(process.env.MARKET_MIN_PRICE || '0.01'),
+    },
+    corp: {
+      profitMultiplier: parseFloat(process.env.CORP_PROFIT_MULTIPLIER || '1'),
+      buildTimeMultiplier: parseFloat(process.env.CORP_BUILD_TIME_MULTIPLIER || '1'),
+      earningsMultipleHours: parseFloat(process.env.CORP_EARNINGS_MULTIPLE_HOURS || '12'),
+      salvagePercent: parseFloat(process.env.CORP_SALVAGE_PERCENT || '50'),
+      maxCompaniesPerFounder: parseInt(process.env.CORP_MAX_COMPANIES_PER_FOUNDER || '1'),
+      defaultIpoPrice: parseFloat(process.env.IPO_DEFAULT_PRICE || '10'),
+      minIpoPrice: parseFloat(process.env.IPO_MIN_PRICE || '1'),
+      maxIpoPrice: parseFloat(process.env.IPO_MAX_PRICE || '1000'),
     },
     firms: {
       maxFeePercentage: parseFloat(process.env.FIRM_MAX_FEE_PERCENTAGE || '10'),
@@ -205,6 +261,9 @@ function loadServerConfig() {
       newsEmail: process.env.FEATURE_NEWS_EMAIL !== 'false',
       firmNews: process.env.FEATURE_FIRM_NEWS !== 'false',
       firmNewsEmail: process.env.FEATURE_FIRM_NEWS_EMAIL !== 'false',
+      ipo: process.env.FEATURE_IPO !== 'false',
+      corporate: process.env.FEATURE_CORPORATE !== 'false',
+      companyFounding: process.env.FEATURE_COMPANY_FOUNDING !== 'false',
     },
     auth: {
       operatorUsername: process.env.OP_USERNAME || 'operator',
@@ -260,6 +319,14 @@ export function getCryptoConfig() {
   return getServerConfig().crypto;
 }
 
+export function getMarketConfig() {
+  return getServerConfig().market;
+}
+
+export function getCorpConfig() {
+  return getServerConfig().corp;
+}
+
 export function getFirmConfig() {
   return getServerConfig().firms;
 }
@@ -292,4 +359,6 @@ export type FeaturesConfig = typeof clientConfig.features;
 export type AuthConfig = typeof clientConfig.auth;
 export type CryptoConfig = ReturnType<typeof getCryptoConfig>;
 export type FirmConfig = ReturnType<typeof getFirmConfig>;
+export type MarketConfig = ReturnType<typeof getMarketConfig>;
+export type CorpConfig = ReturnType<typeof getCorpConfig>;
 export type Config = ReturnType<typeof getServerConfig>;

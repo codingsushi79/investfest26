@@ -1,22 +1,14 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
-import { getTradingSharePrice } from "@/lib/pricing";
+import { loadMarket } from "@/lib/market";
 
+/** Live price of every listed company, keyed by ticker. */
 export async function GET() {
   try {
-    const companies = await prisma.company.findMany({
-      include: {
-        prices: {
-          orderBy: { createdAt: "asc" },
-        },
-      },
-    });
-
+    const { companies } = await loadMarket();
     const prices: Record<string, number> = {};
-    companies.forEach((company) => {
-      prices[company.symbol] = getTradingSharePrice(company.prices);
-    });
-
+    for (const company of companies) {
+      if (company.status === "LISTED") prices[company.symbol] = company.price;
+    }
     return NextResponse.json(prices);
   } catch (error) {
     console.error("Prices error:", error);

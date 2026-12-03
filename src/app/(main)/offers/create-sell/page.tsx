@@ -181,7 +181,7 @@ export default function CreateSellOfferPage() {
           icon={BarChart3}
           title="No holdings to sell"
           description="You need to buy some shares first before you can create sell offers."
-          action={{ href: '/trade', label: 'Go to trade' }}
+          action={{ href: '/markets', label: 'Go to markets' }}
         />
       </div>
     );

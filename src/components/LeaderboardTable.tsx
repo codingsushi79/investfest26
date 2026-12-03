@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { Medal } from "lucide-react";
 import {
   Table,
@@ -11,6 +10,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { money } from "@/lib/format";
+import { useMarketFeed } from "@/lib/use-market";
 import { cn } from "@/lib/utils";
 
 type LeaderRow = {
@@ -30,19 +31,12 @@ type LeaderRow = {
 };
 
 export function LeaderboardTable({ rows }: { rows: LeaderRow[] }) {
-  const [tradingEnded, setTradingEnded] = useState(false);
-
-  useEffect(() => {
-    setTradingEnded(localStorage.getItem("tradingEnded") === "true");
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key === "tradingEnded") setTradingEnded(e.newValue === "true");
-    };
-    window.addEventListener("storage", handleStorage);
-    return () => window.removeEventListener("storage", handleStorage);
-  }, []);
+  // Medals come out once the operator closes the market.
+  const { data: feed } = useMarketFeed();
+  const tradingEnded = feed?.open === false;
 
   return (
-    <div className="rounded-xl border">
+    <div className="overflow-x-auto rounded-lg border bg-card">
       <Table>
         <TableHeader>
           <TableRow>
@@ -63,7 +57,7 @@ export function LeaderboardTable({ rows }: { rows: LeaderRow[] }) {
                 tradingEnded && idx === 2 && "bg-primary/5"
               )}
             >
-              <TableCell className="font-semibold">
+              <TableCell className="num font-semibold">
                 {tradingEnded && idx < 3 ? (
                   <Medal className={cn("size-4", idx === 0 && "text-amber-500", idx === 1 && "text-zinc-400", idx === 2 && "text-amber-700")} />
                 ) : (
@@ -77,14 +71,11 @@ export function LeaderboardTable({ rows }: { rows: LeaderRow[] }) {
                 )}
               </TableCell>
               <TableCell className="text-right">
-                <div className="font-semibold text-primary">
-                  ${row.portfolioValue.toFixed(2)}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  ${row.invested.toFixed(2)} invested
+                <div className="num font-semibold text-primary">
+                  {money(row.portfolioValue)}
                 </div>
               </TableCell>
-              <TableCell className="text-right">${row.balance.toFixed(2)}</TableCell>
+              <TableCell className="num text-right">{money(row.balance)}</TableCell>
               <TableCell>
                 <div className="flex flex-wrap gap-1">
                   {row.holdings.length === 0 &&

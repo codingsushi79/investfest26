@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getTradingSharePrice } from "@/lib/pricing";
+import { getStockPrices } from "@/lib/market";
 import { getCurrentUser } from "@/lib/auth-utils";
 import { prisma } from "@/lib/prisma";
 
@@ -20,16 +20,7 @@ export async function GET(
       where: { id: userId },
       include: {
         holdings: {
-          include: {
-            company: {
-              include: {
-                prices: {
-                  orderBy: { createdAt: "desc" },
-                  take: 1,
-                },
-              },
-            },
-          },
+          include: { company: { select: { symbol: true, name: true } } },
         },
         transactions: {
           orderBy: { createdAt: "asc" },
@@ -55,34 +46,27 @@ export async function GET(
       },
     ];
 
-    // Get all companies with price history
-    const companies = await prisma.company.findMany({
-      include: {
-        prices: {
-          orderBy: { createdAt: "asc" },
-        },
-      },
+    // Price history per company, from every event that moved the market.
+    const events = await prisma.marketEvent.findMany({
+      select: { companyId: true, at: true, priceAfter: true },
+      orderBy: { at: "asc" },
     });
-
-    // Build price history map for each company
     const priceHistoryByCompany = new Map<string, Array<{ date: Date; price: number }>>();
-    companies.forEach((company) => {
-      priceHistoryByCompany.set(
-        company.id,
-        company.prices.map((p) => ({
-          date: p.createdAt,
-          price: p.value,
-        }))
-      );
-    });
+    for (const event of events) {
+      const list = priceHistoryByCompany.get(event.companyId) ?? [];
+      list.push({ date: event.at, price: event.priceAfter });
+      priceHistoryByCompany.set(event.companyId, list);
+    }
 
     // Track holdings as we process transactions
     const holdingsAtTime = new Map<string, number>();
 
     // Process transactions chronologically
     for (const transaction of user.transactions) {
-      // Update balance
-      if (transaction.type === "BUY") {
+      // Update balance. Dividends are cash in with no change in shares.
+      if (transaction.type === "DIVIDEND") {
+        runningBalance += transaction.price * transaction.shares;
+      } else if (transaction.type === "BUY") {
         runningBalance -= transaction.price * transaction.shares;
         const current = holdingsAtTime.get(transaction.companyId) || 0;
         holdingsAtTime.set(transaction.companyId, current + transaction.shares);
@@ -112,10 +96,7 @@ export async function GET(
       });
     }
 
-    // Calculate current portfolio value
-    const latestPrices = new Map(
-      companies.map((c) => [c.id, getTradingSharePrice(c.prices)])
-    );
+    const latestPrices = await getStockPrices();
 
     const currentHoldings = user.holdings.map((h) => {
       const price = latestPrices.get(h.companyId) ?? 0;

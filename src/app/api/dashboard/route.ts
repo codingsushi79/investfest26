@@ -1,17 +1,35 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth-utils";
-import { getTotalSharesByCompany } from "@/lib/data";
 import { getFeaturesConfig } from "@/lib/config";
+import { isOperator } from "@/lib/corp-server";
 import { getCryptoBagsByUser } from "@/lib/crypto-data";
 import { getFirmStakesByUser } from "@/lib/firm-data";
+import { loadMarket } from "@/lib/market";
 import { prisma } from "@/lib/prisma";
-import {
-  getLatestPricePoint,
-  getNextTimePeriod,
-  getSharesForCompanyValue,
-  getTradingSharePrice,
-  isInBaselinePeriod,
-} from "@/lib/pricing";
+
+/**
+ * Average cost per share still held, walking the player's fills in order.
+ * Sales take shares out at the running average, so it never moves on a sale.
+ */
+function costBasis(
+  transactions: Array<{ companyId: string; type: string; shares: number; price: number }>
+) {
+  const book = new Map<string, { shares: number; cost: number }>();
+  for (const t of transactions) {
+    const entry = book.get(t.companyId) ?? { shares: 0, cost: 0 };
+    if (t.type === "BUY") {
+      entry.shares += t.shares;
+      entry.cost += t.shares * t.price;
+    } else if (t.type === "SELL" && entry.shares > 0) {
+      const avg = entry.cost / entry.shares;
+      const sold = Math.min(t.shares, entry.shares);
+      entry.shares -= sold;
+      entry.cost -= sold * avg;
+    }
+    book.set(t.companyId, entry);
+  }
+  return book;
+}
 
 export async function GET() {
   try {
@@ -20,88 +38,94 @@ export async function GET() {
       return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
     }
 
-    // Get all companies with their full price history for charts
-    const companies = await prisma.company.findMany({
-      include: {
-        prices: {
-          orderBy: { createdAt: "asc" }, // Oldest first for consistent series
-        },
-      },
-    });
+    const features = getFeaturesConfig();
+    const [market, holdings, transactions, subscriptions, runs, cryptoBags, firmStakes] =
+      await Promise.all([
+        loadMarket(),
+        prisma.holding.findMany({
+          where: { userId: user.id, shares: { gt: 0 } },
+          include: { company: { select: { symbol: true, name: true } } },
+        }),
+        prisma.transaction.findMany({
+          where: { userId: user.id },
+          orderBy: { createdAt: "asc" },
+          include: { company: { select: { symbol: true } } },
+        }),
+        features.ipo
+          ? prisma.ipoSubscription.findMany({
+              where: { userId: user.id },
+              include: { company: { select: { symbol: true, name: true } } },
+            })
+          : Promise.resolve([]),
+        prisma.company.findMany({
+          where: { ceoId: user.id },
+          select: { symbol: true, name: true, status: true },
+        }),
+        features.crypto ? getCryptoBagsByUser() : Promise.resolve(new Map()),
+        features.firms ? getFirmStakesByUser() : Promise.resolve(new Map()),
+      ]);
 
-    const totalSharesByCompany = await getTotalSharesByCompany();
+    const priceById = new Map(market.companies.map((c) => [c.id, c.price]));
+    const basis = costBasis(transactions);
 
-    // Get user holdings
-    const holdings = await prisma.holding.findMany({
-      where: { userId: user.id },
-      include: { company: true },
-    });
-
-    const latestPrices = new Map(
-      companies.map((c) => [c.id, getTradingSharePrice(c.prices)])
-    );
-
-    const holdingsWithValues = holdings.map((h) => {
-      const latest = latestPrices.get(h.companyId) ?? 0;
+    const stockRows = holdings.map((h) => {
+      const price = priceById.get(h.companyId) ?? 0;
+      const book = basis.get(h.companyId);
+      const avgCost = book && book.shares > 0 ? book.cost / book.shares : null;
       return {
         symbol: h.company.symbol,
         name: h.company.name,
         shares: h.shares,
-        latestPrice: latest,
-        value: h.shares * latest,
+        latestPrice: price,
+        value: h.shares * price,
+        avgCost,
+        gain: avgCost !== null ? (price - avgCost) * h.shares : null,
       };
     });
-
-    // Coins and firm stakes are holdings too; leaving them out made the
-    // dashboard understate what someone actually owns.
-    const features = getFeaturesConfig();
-    const [cryptoBags, firmStakes] = await Promise.all([
-      features.crypto ? getCryptoBagsByUser() : Promise.resolve(new Map()),
-      features.firms ? getFirmStakesByUser() : Promise.resolve(new Map()),
-    ]);
 
     const myCrypto = cryptoBags.get(user.id) ?? [];
     const myFirms = firmStakes.get(user.id) ?? [];
 
-    const stockValue = holdingsWithValues.reduce((sum, h) => sum + h.value, 0);
-    const cryptoValue = myCrypto.reduce(
-      (sum: number, bag: { value: number }) => sum + bag.value,
-      0
-    );
-    const firmValue = myFirms.reduce(
-      (sum: number, stake: { value: number }) => sum + stake.value,
-      0
-    );
-
-    const invested = stockValue + cryptoValue + firmValue;
-    const cash = user.balance;
-    const portfolioValue = invested;
+    const stockValue = stockRows.reduce((sum, h) => sum + h.value, 0);
+    const cryptoValue = myCrypto.reduce((sum: number, b: { value: number }) => sum + b.value, 0);
+    const firmValue = myFirms.reduce((sum: number, s: { value: number }) => sum + s.value, 0);
+    const ipoValue = subscriptions.reduce((sum, s) => sum + s.amount, 0);
+    const invested = stockValue + cryptoValue + firmValue + ipoValue;
 
     return NextResponse.json({
-      user,
-      companies: companies.map((c) => {
-        const actualShares = totalSharesByCompany.get(c.id) ?? 0;
-        const latest = getLatestPricePoint(c.prices);
-        return {
-          symbol: c.symbol,
-          name: c.name,
-          actualShares,
-          valuationShares: getSharesForCompanyValue(c.prices, actualShares),
-          inBaseline: isInBaselinePeriod(c.prices),
-          latestLabel: latest?.label ?? "Y0 Q4",
-          nextLabel: getNextTimePeriod(c.prices),
-          prices: c.prices.map((p) => ({ label: p.label, value: p.value })),
-        };
-      }),
-      holdings: holdingsWithValues,
+      user: { id: user.id, username: user.username, balance: user.balance },
+      isOperator: isOperator(user),
+      market: { open: market.game.marketOpen },
+      runs,
+      holdings: stockRows.sort((a, b) => b.value - a.value),
       crypto: myCrypto,
       firmStakes: myFirms,
+      ipo: subscriptions.map((s) => ({
+        symbol: s.company.symbol,
+        name: s.company.name,
+        shares: s.shares,
+        amount: s.amount,
+      })),
+      recent: transactions
+        .slice(-8)
+        .reverse()
+        .map((t) => ({
+          id: t.id,
+          type: t.type,
+          symbol: t.company.symbol,
+          shares: t.shares,
+          price: t.price,
+          createdAt: t.createdAt,
+        })),
+      cash: user.balance,
       stockValue,
       cryptoValue,
       firmValue,
-      cash,
+      ipoValue,
       invested,
-      portfolioValue,
+      // Ranked on the leaderboard by what is invested; net worth adds cash.
+      portfolioValue: invested,
+      netWorth: invested + user.balance,
     });
   } catch (error) {
     console.error("Dashboard error:", error);

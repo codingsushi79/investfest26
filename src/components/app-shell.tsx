@@ -1,26 +1,37 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
   BarChart3,
   Briefcase,
+  ChevronDown,
   Coins,
+  Factory,
   Handshake,
   LayoutDashboard,
-  LineChart,
   LogOut,
   Menu,
   Newspaper,
-  Store,
+  Rocket,
+  ShieldCheck,
+  CandlestickChart,
   User,
   Users,
 } from "lucide-react";
+import { MarketStatus } from "@/components/market/market-status";
+import { TickerTape } from "@/components/market/ticker-tape";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Sheet,
   SheetContent,
@@ -29,7 +40,9 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import { appConfig, authConfig, featuresConfig } from "@/lib/config";
+import { money } from "@/lib/format";
 import { useLive } from "@/lib/live";
+import { useMarketFeed } from "@/lib/use-market";
 import { cn } from "@/lib/utils";
 
 type ShellUser = {
@@ -44,75 +57,55 @@ type NavLink = {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   feature?: keyof typeof featuresConfig;
-  operatorOnly?: boolean;
 };
 
-const navLinks: NavLink[] = [
+/** Always in the bar. */
+const primaryLinks: NavLink[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/news", label: "News", icon: Newspaper, feature: "news" },
-  { href: "/trade", label: "Trade", icon: Store, feature: "trading" },
+  { href: "/markets", label: "Markets", icon: CandlestickChart, feature: "trading" },
+  { href: "/ipo", label: "IPOs", icon: Rocket, feature: "ipo" },
+  { href: "/corp", label: "Corporate", icon: Factory, feature: "corporate" },
+  { href: "/leaderboard", label: "Leaderboard", icon: BarChart3, feature: "leaderboard" },
+];
+
+/** Tucked under "More" on wide screens. */
+const secondaryLinks: NavLink[] = [
   { href: "/offers", label: "Offers", icon: Handshake, feature: "offers" },
   { href: "/crypto", label: "Crypto", icon: Coins, feature: "crypto" },
   { href: "/firms", label: "Firms", icon: Briefcase, feature: "firms" },
-  { href: "/leaderboard", label: "Leaderboard", icon: BarChart3, feature: "leaderboard" },
+  { href: "/news", label: "News", icon: Newspaper, feature: "news" },
   { href: "/portfolios", label: "Portfolios", icon: Users, feature: "portfolios" },
   { href: "/profile", label: "Profile", icon: User, feature: "userProfiles" },
 ];
+
+const enabled = (link: NavLink) => !link.feature || featuresConfig[link.feature];
 
 function isActive(pathname: string, href: string) {
   if (href === "/") return pathname === "/";
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
-function NavItems({
-  pathname,
-  user,
-  isOperator,
-  onNavigate,
-}: {
-  pathname: string;
-  user: ShellUser;
-  isOperator: boolean;
-  onNavigate?: () => void;
-}) {
+function Logo() {
   return (
-    <nav className="flex flex-col gap-1">
-      {navLinks.map((link) => {
-        if (link.feature && !featuresConfig[link.feature]) return null;
-        if (link.operatorOnly && !isOperator) return null;
-        if (!user && link.href !== "/") return null;
-
-        const Icon = link.icon;
-        const active = isActive(pathname, link.href);
-
-        return (
-          <Link
-            key={link.href}
-            href={link.href}
-            onClick={onNavigate}
-            className={cn(
-              "flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
-              active
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground"
-            )}
-          >
-            <Icon className="size-4" />
-            {link.label}
-          </Link>
-        );
-      })}
-    </nav>
+    <Link href="/" className="flex shrink-0 items-center gap-2.5">
+      <span className="flex size-8 items-center justify-center rounded-full bg-gradient-to-br from-primary to-[oklch(0.62_0.16_250)] text-primary-foreground shadow-md shadow-primary/30">
+        <CandlestickChart className="size-4" />
+      </span>
+      <span className="text-base font-bold tracking-tight">{appConfig.title}</span>
+    </Link>
   );
 }
 
-function SignOutButton({ className }: { className?: string }) {
+/** The menu renders in a portal, outside any form, so sign out by hand. */
+async function signOut() {
+  await fetch("/api/auth/signout", { method: "POST", credentials: "include" }).catch(() => {});
+  window.location.href = "/";
+}
+
+function SignOutForm({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
     <form action="/api/auth/signout" method="post" className={className}>
-      <Button type="submit" variant="outline" size="sm" className="w-full">
-        <LogOut data-icon="inline-start" />
-        Sign out
-      </Button>
+      {children}
     </form>
   );
 }
@@ -125,36 +118,33 @@ export function AppShell({
   user: ShellUser;
 }) {
   const pathname = usePathname();
-  const router = useRouter();
   const [open, setOpen] = useState(false);
   const isOperator = user?.username === authConfig.operatorUsername;
 
-  // Keep the cash figure in the sidebar current without a reload.
-  const { data: liveUser } = useLive<{ balance: number }>(
-    user ? "/api/user" : null
-  );
+  const { data: liveUser } = useLive<{ balance: number }>(user ? "/api/user" : null);
+  const { data: feed } = useMarketFeed(!!user);
   const balance = liveUser?.balance ?? user?.balance ?? 0;
+
+  const primary = primaryLinks.filter(enabled);
+  const secondary = secondaryLinks.filter(enabled);
+  const all = [...primary, ...secondary, ...(isOperator ? [{ href: "/admin", label: "Operator", icon: ShieldCheck }] : [])];
+  const moreActive = secondary.some((l) => isActive(pathname, l.href));
 
   if (!user) {
     return (
       <div className="flex min-h-full flex-col">
-        <header className="sticky top-0 z-40 border-b border-border/60 bg-background/80 backdrop-blur-md">
-          <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
-            <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
-              <span className="flex size-8 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                <LineChart className="size-4" />
-              </span>
-              {appConfig.title}
-            </Link>
+        <header className="sticky top-0 z-40 bg-background/70 backdrop-blur-xl">
+          <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6">
+            <Logo />
             <div className="flex items-center gap-2">
               <ThemeToggle />
-              <Button size="sm" onClick={() => router.push("/signin")}>
+              <Link href="/signin" className={buttonVariants({ size: "sm" })}>
                 Sign in
-              </Button>
+              </Link>
             </div>
           </div>
         </header>
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-10 lg:px-8">
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-10 pb-[max(2.5rem,env(safe-area-inset-bottom))] sm:px-6">
           {children}
         </main>
       </div>
@@ -162,91 +152,145 @@ export function AppShell({
   }
 
   return (
-    <div className="flex min-h-full flex-col lg:flex-row">
-      <header className="flex items-center justify-between border-b border-border bg-card px-4 py-3 pt-[max(0.75rem,env(safe-area-inset-top))] lg:hidden">
-        <Link href="/" className="min-w-0 truncate text-sm font-semibold tracking-tight">
-          {appConfig.title}
-        </Link>
-        <div className="flex items-center gap-1">
-          <ThemeToggle />
-          <Sheet open={open} onOpenChange={setOpen}>
-            <SheetTrigger
-              render={<Button variant="ghost" size="icon-sm" aria-label="Open menu" />}
-            >
-              <Menu className="size-5" />
-            </SheetTrigger>
-            <SheetContent side="left" className="w-72 p-0">
-              <SheetHeader className="border-b border-border p-4">
-                <SheetTitle>Menu</SheetTitle>
-              </SheetHeader>
-              <div className="flex flex-col gap-6 p-4">
-                <NavItems
-                  pathname={pathname}
-                  user={user}
-                  isOperator={isOperator}
-                  onNavigate={() => setOpen(false)}
-                />
-                <div className="mt-auto border-t border-border pt-4">
-                  <div className="mb-3 flex items-center gap-3">
-                    <Avatar>
-                      <AvatarFallback>
-                        {user.name?.charAt(0) ?? user.username.charAt(0)}
-                      </AvatarFallback>
-                    </Avatar>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">{user.username}</p>
-                      {isOperator && (
-                        <Badge variant="secondary" className="mt-1">
-                          Operator
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-                  <SignOutButton />
-                </div>
-              </div>
-            </SheetContent>
-          </Sheet>
-        </div>
-      </header>
+    <div className="flex min-h-full flex-col">
+      <header className="sticky top-0 z-40 bg-background/75 pt-[env(safe-area-inset-top)] backdrop-blur-xl">
+        <div className="border-b">
+          <div className="mx-auto flex h-16 max-w-7xl items-center gap-6 px-4 sm:px-6">
+            <Logo />
 
-      <aside className="hidden border-r border-border bg-card lg:flex lg:w-64 lg:flex-col">
-        <div className="flex flex-col gap-6 p-6">
-          <div>
-            <Link href="/" className="flex items-center gap-2 text-lg font-semibold tracking-tight">
-              <span className="flex size-8 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                <LineChart className="size-4" />
-              </span>
-              {appConfig.title}
-            </Link>
-            <p className="mt-1 text-sm text-muted-foreground">Virtual stock trading</p>
-          </div>
+            <nav className="hidden items-center gap-0.5 lg:flex">
+              {primary.map((link) => (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  className={cn(
+                    "rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors",
+                    isActive(pathname, link.href)
+                      ? "bg-primary/10 text-primary"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {link.label}
+                </Link>
+              ))}
+              {secondary.length > 0 && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    className={cn(
+                      "flex items-center gap-1 rounded-full px-3.5 py-1.5 text-sm font-medium outline-none transition-colors",
+                      moreActive ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    More <ChevronDown className="size-3.5" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-48">
+                    {secondary.map((link) => {
+                      const Icon = link.icon;
+                      return (
+                        <DropdownMenuItem key={link.href} render={<Link href={link.href} />}>
+                          <Icon className="size-4" />
+                          {link.label}
+                        </DropdownMenuItem>
+                      );
+                    })}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+              {isOperator && (
+                <Link
+                  href="/admin"
+                  className={cn(
+                    "ml-1 flex items-center gap-1.5 rounded-full border border-primary/30 px-3.5 py-1.5 text-sm font-medium transition-colors",
+                    isActive(pathname, "/admin")
+                      ? "bg-primary text-primary-foreground"
+                      : "text-primary hover:bg-primary/10"
+                  )}
+                >
+                  <ShieldCheck className="size-3.5" />
+                  Operator
+                </Link>
+              )}
+            </nav>
 
-          <NavItems pathname={pathname} user={user} isOperator={isOperator} />
-
-          <div className="mt-auto flex flex-col gap-3 border-t border-border pt-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <Avatar>
-                  <AvatarFallback>
-                    {user.name?.charAt(0) ?? user.username.charAt(0)}
-                  </AvatarFallback>
-                </Avatar>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{user.username}</p>
-                  <p className="text-xs text-muted-foreground">
-                    ${balance.toFixed(2)} cash
-                  </p>
-                </div>
+            <div className="ml-auto flex items-center gap-2">
+              <MarketStatus open={feed?.open} className="hidden sm:inline-flex" />
+              <div className="hidden flex-col items-end leading-none sm:flex">
+                <span className="eyebrow text-[10px]">Cash</span>
+                <span className="num text-sm font-medium">{money(balance)}</span>
               </div>
               <ThemeToggle />
+
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  className="hidden size-8 items-center justify-center rounded-full bg-primary/15 text-sm font-semibold uppercase text-primary outline-none ring-primary/40 focus-visible:ring-2 lg:flex"
+                  aria-label="Account"
+                >
+                  {(user.name ?? user.username).charAt(0)}
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  <DropdownMenuLabel>
+                    <div className="truncate font-medium text-foreground">{user.username}</div>
+                    {isOperator && <div className="eyebrow text-primary">Operator</div>}
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  {featuresConfig.userProfiles && (
+                    <DropdownMenuItem render={<Link href="/profile" />}>
+                      <User className="size-4" /> Profile
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem onClick={signOut}>
+                    <LogOut className="size-4" /> Sign out
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              <Sheet open={open} onOpenChange={setOpen}>
+                <SheetTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Open menu" className="lg:hidden" />}>
+                  <Menu className="size-5" />
+                </SheetTrigger>
+                <SheetContent side="right" className="w-72 p-0">
+                  <SheetHeader className="border-b p-4">
+                    <SheetTitle className="flex items-center justify-between">
+                      <span>{user.username}</span>
+                      <span className="num text-sm font-normal text-muted-foreground">{money(balance)}</span>
+                    </SheetTitle>
+                    <MarketStatus open={feed?.open} className="w-fit" />
+                  </SheetHeader>
+                  <nav className="flex flex-col gap-0.5 p-3">
+                    {all.map((link) => {
+                      const Icon = link.icon;
+                      return (
+                        <Link
+                          key={link.href}
+                          href={link.href}
+                          onClick={() => setOpen(false)}
+                          className={cn(
+                            "flex items-center gap-3 rounded-full px-4 py-2.5 text-sm font-medium",
+                            isActive(pathname, link.href)
+                              ? "bg-primary text-primary-foreground"
+                              : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                          )}
+                        >
+                          <Icon className="size-4" />
+                          {link.label}
+                        </Link>
+                      );
+                    })}
+                  </nav>
+                  <SignOutForm className="border-t p-3">
+                    <Button type="submit" variant="outline" size="sm" className="w-full">
+                      <LogOut data-icon="inline-start" /> Sign out
+                    </Button>
+                  </SignOutForm>
+                </SheetContent>
+              </Sheet>
             </div>
-            <SignOutButton />
           </div>
         </div>
-      </aside>
+        {featuresConfig.trading && <TickerTape />}
+      </header>
 
-      <main className="min-w-0 flex-1 overflow-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6 lg:p-8">
+      <main className="mx-auto w-full max-w-7xl min-w-0 flex-1 px-4 py-8 pb-[max(3rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-10">
         {children}
       </main>
     </div>

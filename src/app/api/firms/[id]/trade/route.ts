@@ -1,14 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser } from "@/lib/auth-utils";
-import {
-  assertFeatures,
-  getFirmConfig,
-  getCryptoConfig,
-  getTradingConfig,
-} from "@/lib/config";
+import { apiError } from "@/lib/api";
+import { assertFeatures, getFirmConfig, getCryptoConfig } from "@/lib/config";
 import { getCryptoPrice } from "@/lib/crypto";
-import { getTradingSharePrice } from "@/lib/pricing";
+import { executeOrder } from "@/lib/market";
+import { invalidateMarketFeed } from "@/lib/market-feed";
 import { prisma } from "@/lib/prisma";
 
 const tradeSchema = z.object({
@@ -16,6 +13,8 @@ const tradeSchema = z.object({
   symbol: z.string().min(1),
   units: z.number().positive().finite(),
   type: z.enum(["BUY", "SELL"]),
+  maxTotal: z.number().positive().optional(),
+  minTotal: z.number().nonnegative().optional(),
 });
 
 /** The manager trades pooled client capital. Gains and losses land on the NAV. */
@@ -166,119 +165,25 @@ export async function POST(
       });
     }
 
-    // Stocks trade in whole shares, at the same prices students get.
+    // Stocks trade in whole shares through the same market as everyone else,
+    // so a firm's orders move the price just like a student's.
     assertFeatures("trading");
-    const shares = Math.floor(input.units);
-    if (shares <= 0) {
-      return NextResponse.json({ error: "Shares must be a whole number" }, { status: 400 });
-    }
-
-    const company = await prisma.company.findUnique({
-      where: { symbol },
-      include: { prices: { orderBy: { createdAt: "asc" } } },
-    });
-    if (!company || company.prices.length === 0) {
-      return NextResponse.json({ error: "Company or price not found" }, { status: 404 });
-    }
-
-    const price = getTradingSharePrice(company.prices);
-
-    if (input.type === "BUY") {
-      const cost = price * shares;
-      if (firm.balance < cost) {
-        return NextResponse.json(
-          { error: "The firm does not have enough cash" },
-          { status: 400 }
-        );
-      }
-
-      await prisma.$transaction(async (tx) => {
-        await tx.firm.update({
-          where: { id: firm.id },
-          data: { balance: { decrement: cost } },
-        });
-        await tx.firmHolding.upsert({
-          where: { firmId_companyId: { firmId: firm.id, companyId: company.id } },
-          update: { shares: { increment: shares } },
-          create: { firmId: firm.id, companyId: company.id, shares },
-        });
-        await tx.firmTransaction.create({
-          data: {
-            firmId: firm.id,
-            type: "BUY",
-            assetType: "STOCK",
-            assetId: company.id,
-            symbol: company.symbol,
-            units: shares,
-            price,
-            amount: cost,
-            actorId: user.id,
-          },
-        });
-      });
-
-      return NextResponse.json({
-        success: true,
-        message: `Bought ${shares} ${company.symbol} for $${cost.toFixed(2)}`,
-      });
-    }
-
-    const holding = await prisma.firmHolding.findUnique({
-      where: { firmId_companyId: { firmId: firm.id, companyId: company.id } },
-    });
-    if (!holding || holding.shares < shares) {
-      return NextResponse.json({ error: "The firm does not hold that many shares" }, { status: 400 });
-    }
-
-    const sellPercentage = getTradingConfig().sellToMarketPercentage / 100;
-    const proceeds = price * shares * sellPercentage;
-
-    await prisma.$transaction(async (tx) => {
-      await tx.firm.update({
-        where: { id: firm.id },
-        data: { balance: { increment: proceeds } },
-      });
-      if (holding.shares === shares) {
-        await tx.firmHolding.delete({
-          where: { firmId_companyId: { firmId: firm.id, companyId: company.id } },
-        });
-      } else {
-        await tx.firmHolding.update({
-          where: { firmId_companyId: { firmId: firm.id, companyId: company.id } },
-          data: { shares: { decrement: shares } },
-        });
-      }
-      await tx.firmTransaction.create({
-        data: {
-          firmId: firm.id,
-          type: "SELL",
-          assetType: "STOCK",
-          assetId: company.id,
-          symbol: company.symbol,
-          units: shares,
-          price,
-          amount: proceeds,
-          actorId: user.id,
-        },
-      });
+    const fill = await executeOrder({
+      symbol,
+      side: input.type,
+      shares: Math.floor(input.units),
+      account: { kind: "firm", firmId: firm.id, actorId: user.id },
+      maxTotal: input.maxTotal,
+      minTotal: input.minTotal,
     });
 
+    invalidateMarketFeed();
     return NextResponse.json({
       success: true,
-      message: `Sold ${shares} ${company.symbol} for $${proceeds.toFixed(2)}`,
+      fill,
+      message: `${fill.side === "BUY" ? "Bought" : "Sold"} ${fill.shares} ${fill.symbol} for $${fill.total.toFixed(2)}`,
     });
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: "Invalid input", details: error.issues },
-        { status: 400 }
-      );
-    }
-    const message = (error as Error).message;
-    if (message.startsWith("Feature disabled")) {
-      return NextResponse.json({ error: message }, { status: 404 });
-    }
-    console.error("Firm trade error:", error);
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+    return apiError(error, "Firm trade error");
   }
 }

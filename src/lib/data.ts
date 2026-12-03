@@ -3,14 +3,7 @@ import { prisma } from "./prisma";
 import { getFeaturesConfig } from "./config";
 import { getFirmStakesByUser, type FirmStake } from "./firm-data";
 import { getCryptoBagsByUser, type CryptoBag } from "./crypto-data";
-import {
-  BASELINE_SHARE_PRICE,
-  BASELINE_SHARES,
-  getLatestCompanyValue,
-  getLatestPricePoint,
-  getTradingSharePrice,
-  isInBaselinePeriod,
-} from "./pricing";
+import { getStockPrices, randomSeed, recordOpeningAnchor } from "./market";
 
 export const COMPANY_SYMBOLS = [
   { symbol: "HH", name: "Hazard Holdings" },
@@ -23,120 +16,36 @@ export const COMPANY_SYMBOLS = [
   { symbol: "TGOC", name: "Two Guys One Company" },
 ];
 
+const STARTING_PRICE = 100;
+const STARTING_SHARES = 100;
+
+/**
+ * A brand-new game opens with the house companies already trading at $100,
+ * each with a treasury worth exactly that, ready for a CEO to build with.
+ */
 export const ensureSeedData = cache(async () => {
   const companyCount = await prisma.company.count();
+  if (companyCount > 0) return;
 
-  if (companyCount === 0) {
-    await prisma.$transaction(async (tx) => {
-      for (const company of COMPANY_SYMBOLS) {
-        const companyRecord = await tx.company.create({
-          data: {
-            symbol: company.symbol,
-            name: company.name,
-          },
-        });
-
-        // Y0 Q4 setup: $100/share × 100 baseline shares = $10,000 company value
-        await tx.pricePoint.create({
-          data: {
-            companyId: companyRecord.id,
-            label: "Y0 Q4",
-            value: BASELINE_SHARE_PRICE,
-            companyValue: BASELINE_SHARES * BASELINE_SHARE_PRICE,
-            sharesOutstanding: BASELINE_SHARES,
-          },
-        });
-      }
-    });
-  } else {
-    const companies = await prisma.company.findMany({
-      include: { prices: true },
-    });
-
-    for (const company of companies) {
-      if (company.prices.length === 0) {
-        await prisma.pricePoint.create({
-          data: {
-            companyId: company.id,
-            label: "Y0 Q4",
-            value: BASELINE_SHARE_PRICE,
-            companyValue: BASELINE_SHARES * BASELINE_SHARE_PRICE,
-            sharesOutstanding: BASELINE_SHARES,
-          },
-        });
-      }
-    }
-  }
-});
-
-function tradingPriceFromCompanyPrices(
-  prices: Array<{ label: string; value: number }>
-) {
-  return getTradingSharePrice(prices);
-}
-
-export async function getLatestPrices() {
-  const companies = await prisma.company.findMany({
-    include: { prices: { orderBy: { createdAt: "asc" } } },
-  });
-  return new Map(
-    companies
-      .filter((c) => c.prices.length > 0)
-      .map((c) => [
-        c.id,
-        {
-          price: tradingPriceFromCompanyPrices(c.prices),
-          symbol: c.symbol,
+  await prisma.$transaction(async (tx) => {
+    const now = new Date();
+    for (const company of COMPANY_SYMBOLS) {
+      const record = await tx.company.create({
+        data: {
+          symbol: company.symbol,
+          name: company.name,
+          status: "LISTED",
+          basePrice: STARTING_PRICE,
+          cash: STARTING_PRICE * STARTING_SHARES,
+          sharesOutstanding: STARTING_SHARES,
+          noiseSeed: randomSeed(),
+          listedAt: now,
         },
-      ])
-  );
-}
-
-export async function getDashboardData(userId?: string) {
-  await ensureSeedData();
-
-  const [companies, user] = await Promise.all([
-    prisma.company.findMany({
-      include: { prices: { orderBy: { createdAt: "asc" } } },
-      orderBy: { symbol: "asc" },
-    }),
-    userId
-      ? prisma.user.findUnique({
-          where: { id: userId },
-          include: { holdings: true },
-        })
-      : null,
-  ]);
-
-  const latestPrices = new Map(
-    companies.map((c) => [c.id, tradingPriceFromCompanyPrices(c.prices)])
-  );
-
-  const holdings =
-    user?.holdings.map((h) => {
-      const company = companies.find((c) => c.id === h.companyId)!;
-      const latest = latestPrices.get(h.companyId) ?? 0;
-      return {
-        symbol: company.symbol,
-        name: company.name,
-        shares: h.shares,
-        latestPrice: latest,
-        value: h.shares * latest,
-      };
-    }) ?? [];
-
-  const invested = holdings.reduce((sum, h) => sum + h.value, 0);
-  const cash = user?.balance ?? 0;
-  const portfolioValue = invested + cash;
-
-  return {
-    companies,
-    holdings,
-    cash,
-    invested,
-    portfolioValue,
-  };
-}
+      });
+      await recordOpeningAnchor(tx, record.id, STARTING_PRICE, "ADJUST", "Opening price");
+    }
+  });
+});
 
 /**
  * Crypto bags and firm stakes count toward a player's wealth just like
@@ -156,7 +65,18 @@ async function getSideAssetValues() {
   const sum = <T extends { value: number }>(rows: T[] | undefined) =>
     (rows ?? []).reduce((total, row) => total + row.value, 0);
 
+  // Cash sitting in an IPO book is still the subscriber's, at cost.
+  const escrow = new Map<string, number>();
+  if (features.ipo) {
+    const subs = await prisma.ipoSubscription.groupBy({
+      by: ["userId"],
+      _sum: { amount: true },
+    });
+    for (const row of subs) escrow.set(row.userId, row._sum.amount ?? 0);
+  }
+
   return {
+    escrowFor: (userId: string) => escrow.get(userId) ?? 0,
     bagsFor: (userId: string) => crypto.get(userId) ?? [],
     stakesFor: (userId: string) => firms.get(userId) ?? [],
     cryptoValueFor: (userId: string) => sum(crypto.get(userId)),
@@ -166,12 +86,10 @@ async function getSideAssetValues() {
 
 export async function getLeaderboard() {
   await ensureSeedData();
-  const companies = await prisma.company.findMany({
-    include: { prices: { orderBy: { createdAt: "asc" } } },
-  });
-  const latestPriceById = new Map(
-    companies.map((c) => [c.id, tradingPriceFromCompanyPrices(c.prices)])
-  );
+  const [companies, latestPriceById] = await Promise.all([
+    prisma.company.findMany({ select: { id: true, symbol: true } }),
+    getStockPrices(),
+  ]);
 
   const [users, sideAssets] = await Promise.all([
     prisma.user.findMany({ include: { holdings: true } }),
@@ -195,7 +113,8 @@ export async function getLeaderboard() {
     const stockValue = holdings.reduce((sum, h) => sum + h.value, 0);
     const cryptoValue = sideAssets.cryptoValueFor(user.id);
     const firmValue = sideAssets.firmValueFor(user.id);
-    const invested = stockValue + cryptoValue + firmValue;
+    const ipoValue = sideAssets.escrowFor(user.id);
+    const invested = stockValue + cryptoValue + firmValue + ipoValue;
     return {
       userId: user.id,
       name: user.name,
@@ -208,6 +127,7 @@ export async function getLeaderboard() {
       stockValue,
       cryptoValue,
       firmValue,
+      ipoValue,
       invested,
       portfolioValue: invested,
     };
@@ -218,12 +138,10 @@ export async function getLeaderboard() {
 
 export async function getAllPortfolios() {
   await ensureSeedData();
-  const companies = await prisma.company.findMany({
-    include: { prices: { orderBy: { createdAt: "asc" } } },
-  });
-  const latestById = new Map(
-    companies.map((c) => [c.id, tradingPriceFromCompanyPrices(c.prices)])
-  );
+  const [companies, latestById] = await Promise.all([
+    prisma.company.findMany({ select: { id: true, symbol: true } }),
+    getStockPrices(),
+  ]);
 
   const [users, sideAssets] = await Promise.all([
     prisma.user.findMany({ include: { holdings: true } }),
@@ -248,6 +166,7 @@ export async function getAllPortfolios() {
     const stockValue = holdingsWithValues.reduce((sum, h) => sum + h.value, 0);
     const cryptoValue = sideAssets.cryptoValueFor(u.id);
     const firmValue = sideAssets.firmValueFor(u.id);
+    const ipoValue = sideAssets.escrowFor(u.id);
 
     return {
       userId: u.id,
@@ -261,45 +180,8 @@ export async function getAllPortfolios() {
       stockValue,
       cryptoValue,
       firmValue,
-      portfolioValue: stockValue + cryptoValue + firmValue,
+      ipoValue,
+      portfolioValue: stockValue + cryptoValue + firmValue + ipoValue,
     };
   });
-}
-
-/**
- * Shares in issue per company: the ones people hold directly plus the ones
- * firms hold for their clients. A firm's shares were bought with real client
- * money, so leaving them out understates the count and, since share price is
- * company value divided by it, overstates the price.
- */
-export async function getTotalSharesByCompany() {
-  await ensureSeedData();
-
-  const opUsername = process.env.OP_USERNAME;
-  const [holdings, firmHoldings] = await Promise.all([
-    prisma.holding.findMany({ include: { user: true } }),
-    getFeaturesConfig().firms
-      ? prisma.firmHolding.findMany()
-      : Promise.resolve([]),
-  ]);
-
-  const totals = new Map<string, number>();
-
-  // The operator isn't a player, so their own shares don't count.
-  for (const holding of holdings) {
-    if (holding.user.username === opUsername) continue;
-    totals.set(
-      holding.companyId,
-      (totals.get(holding.companyId) ?? 0) + holding.shares
-    );
-  }
-
-  for (const holding of firmHoldings) {
-    totals.set(
-      holding.companyId,
-      (totals.get(holding.companyId) ?? 0) + holding.shares
-    );
-  }
-
-  return totals;
 }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth-utils";
+import { getStockPrices } from "@/lib/market";
 import { prisma } from "@/lib/prisma";
-import { getTradingSharePrice } from "@/lib/pricing";
 
 export async function GET() {
   try {
@@ -10,33 +10,25 @@ export async function GET() {
       return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
     }
 
-    // Get user holdings with latest prices (optimized)
-    const holdings = await prisma.holding.findMany({
-      where: { userId: user.id },
-      include: {
-        company: {
-          include: {
-            prices: {
-              orderBy: { createdAt: "asc" },
-            },
-          },
-        },
-      },
-    });
-
-    const holdingsWithValues = holdings.map((h) => ({
-      companyId: h.companyId,
-      symbol: h.company.symbol,
-      name: h.company.name,
-      shares: h.shares,
-      latestPrice: getTradingSharePrice(h.company.prices),
-    }));
+    const [holdings, prices] = await Promise.all([
+      prisma.holding.findMany({
+        where: { userId: user.id, shares: { gt: 0 } },
+        include: { company: { select: { symbol: true, name: true } } },
+      }),
+      getStockPrices(),
+    ]);
 
     return NextResponse.json({
       id: user.id,
       username: user.username,
       balance: user.balance,
-      holdings: holdingsWithValues,
+      holdings: holdings.map((h) => ({
+        companyId: h.companyId,
+        symbol: h.company.symbol,
+        name: h.company.name,
+        shares: h.shares,
+        latestPrice: prices.get(h.companyId) ?? 0,
+      })),
     });
   } catch (error) {
     console.error("User API error:", error);

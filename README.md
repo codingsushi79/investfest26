@@ -8,8 +8,10 @@ A fully configurable stock trading simulation game built for Vercel. Operators c
 - **Feature Toggles**: Enable/disable different game features
 - **Flexible Trading**: Configurable sell-to-market percentage and starting balance
 - **User Management**: Registration and authentication
-- **Real-time Charts**: Price history with operator-controlled updates
-- **Trading System**: Buy/sell at market prices with offer system
+- **Live Market**: Prices that react to every order and drift back to fair value
+- **IPOs**: Fund companies before they list; the raise becomes their treasury
+- **Corporate Dashboard**: CEOs build factories, pay dividends, publish press releases
+- **Trading System**: Market orders with price impact, plus peer-to-peer offers
 - **Leaderboards**: Portfolio value rankings
 - **Admin Controls**: Price updates, user management, and event controls
 
@@ -33,7 +35,6 @@ NEXT_PUBLIC_APP_DESCRIPTION=Your game description
 ```
 SELL_TO_MARKET_PERCENTAGE=90        # Percentage users receive when selling (default: 90)
 STARTING_BALANCE=1000               # Starting cash for new users (default: 1000)
-MAX_TRADING_PERIOD=Y5 Q4           # Maximum trading period (default: Y5 Q4)
 ```
 
 ### Feature Toggles (Server-side)
@@ -93,7 +94,7 @@ npm install
 npx prisma generate
 npx prisma migrate dev
 ```
-On first run the app seeds the 8 companies with default quarterly prices.
+On first run the app seeds the 8 house companies, trading at $100.
 
 ### Development
 ```bash
@@ -101,35 +102,58 @@ npm run dev
 ```
 Visit `http://localhost:3000` and create an account or sign in.
 
-## Admin Features
+## How the market works
 
-### Company Value Updates
-Each period the operator sets a **company value** (e.g. $20,000 for a hot company, $150 for a quiet one). The server calculates:
+### Live, volume-driven prices
+There are no price periods any more. Every market order trades against a market
+maker and moves the price with its size: buying `n` shares multiplies the price
+by `e^(n / depth)`, selling divides it by the same, and the trader pays the
+average price along the way. An instant round trip breaks even before the sell
+fee, so nobody can pump a stock and sell into their own pump.
 
-**share price = company value ÷ shares invested**
+Between trades the price drifts back toward **fair value** (half-life set by
+`MARKET_REVERSION_HALF_LIFE_MINUTES`) with a small wiggle on top. Nothing runs in
+the background: the price at any moment is computed from the last anchor, so
+every request agrees on it.
 
-- **Y0 Q4:** uses 100 baseline shares. Portfolios stay at $100/share until you advance.
-- **Y1 Q1+:** uses actual shares students hold at update time. Portfolio values move each period.
+Nobody sets a price, not even the operator. **Fair value per share** =
+(treasury + half of what's been spent on factories +
+`CORP_EARNINGS_MULTIPLE_HOURS` of committed profit) ÷ shares outstanding, so a
+stock is worth what its CEO builds, and trading volume moves it around that.
 
-Between updates, company value grows as more students invest (shares invested × current share price).
+### IPOs
+A company starts life in its IPO. Players subscribe at a fixed offer price and
+their cash is held in escrow (it still counts toward their portfolio, and they
+can withdraw before listing). When the CEO or operator lists it, subscribers get
+their shares and the company's treasury is exactly what was raised.
 
-```
-POST /api/admin/update-prices
-[
-  { "symbol": "HH", "companyValue": 20000, "advancePeriod": true },
-  { "symbol": "TMB", "companyValue": 150, "advancePeriod": true }
-]
-```
+### Corporate dashboard (`/corp`)
+The CEO spends the treasury on factories for ten product lines (putty,
+hoodies, earbuds, glasses, fireflies, learning, cloud, hoverboards, skybikes,
+mooncheese), from cheap and quick to expensive and lucrative. Factories take time
+to build, then earn every second the market is open. CEOs can upgrade and sell sites, pay dividends to
+every shareholder (the price drops by the dividend), and publish press releases.
+Players can found one company each (`CORP_MAX_COMPANIES_PER_FOUNDER`).
 
-### Event Management
-The operator can start/end trading events from the dashboard.
+### Operator console (`/admin`)
+- Open or close the market. Closed means no trading, no IPO subscriptions, and
+  production paused; build timers resume where they left off.
+- Grant or fine a treasury, halt a stock, assign a CEO.
+- Add companies: open an IPO book, or list one directly at a chosen price.
+
+### Upgrading an existing game
+`prisma migrate deploy` keeps each company's current price and turns its market
+value (price × shares) into its treasury, so the price is unchanged but now
+backed by cash a CEO can build with. Old period prices become chart history.
+Assign CEOs from the operator console.
 
 ## Pages
 
-- `/` - Dashboard with charts, cash/holdings overview
-- `/trade` - Dedicated trading page to buy/sell shares (if enabled)
-- `/leaderboard` - Ranking by portfolio value (if enabled)
-- `/portfolios` - All accounts' positions and cash (if enabled)
-- `/offers` - Trading offers system (if enabled)
-- `/company-values` - Company information (if enabled)
+- `/` - Dashboard: net worth, positions with P&L, movers, open IPOs
+- `/markets` - Every listed stock, live, with sparklines and volume
+- `/markets/[symbol]` - Chart, order ticket, time & sales, fundamentals
+- `/ipo` - Open IPO books
+- `/corp` and `/corp/[symbol]` - Found a company, and the CEO dashboard
+- `/admin` - Operator console
+- `/leaderboard`, `/portfolios`, `/offers`, `/crypto`, `/firms`, `/news`, `/profile`
 - `/signin` - Authentication page for login/registration (if enabled)

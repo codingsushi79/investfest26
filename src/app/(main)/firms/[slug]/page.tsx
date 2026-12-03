@@ -226,7 +226,7 @@ export default function FirmDetailPage() {
         {!firm.isOpen && <Badge variant="outline">Closed to new money</Badge>}
         {firm.isManager && (
           <>
-            <Link href="/trade" className={buttonVariants({ size: "sm" })}>
+            <Link href="/markets" className={buttonVariants({ size: "sm" })}>
               <Store data-icon="inline-start" />
               Trade for this firm
             </Link>
@@ -501,7 +501,7 @@ export default function FirmDetailPage() {
         <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle>Positions</CardTitle>
           {firm.isManager && (
-            <Link href="/trade" className="text-sm text-primary hover:underline">
+            <Link href="/markets" className="text-sm text-primary hover:underline">
               Trade →
             </Link>
           )}

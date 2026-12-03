@@ -1,7 +1,7 @@
 import { prisma } from "./prisma";
 import { getCryptoConfig } from "./config";
 import { getCryptoPrice } from "./crypto";
-import { getTradingSharePrice } from "./pricing";
+import { getStockPrices } from "./market";
 
 /** A fresh fund starts at $1.00 per unit, so a $100 deposit buys 100 units. */
 export const INITIAL_UNIT_PRICE = 1;
@@ -25,17 +25,16 @@ type FirmWithHoldings = {
 
 export async function getAssetPrices(at: Date = new Date()) {
   const config = getCryptoConfig();
-  const [companies, coins] = await Promise.all([
-    prisma.company.findMany({ include: { prices: { orderBy: { createdAt: "asc" } } } }),
+  const [companies, coins, stockPriceById] = await Promise.all([
+    prisma.company.findMany(),
     prisma.crypto.findMany(),
+    getStockPrices(at),
   ]);
 
   return {
     companies,
     coins,
-    stockPriceById: new Map(
-      companies.map((c) => [c.id, getTradingSharePrice(c.prices)])
-    ),
+    stockPriceById,
     coinPriceById: new Map(
       coins.map((c) => [c.id, getCryptoPrice(c, config.tickSeconds, at)])
     ),

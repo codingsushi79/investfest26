@@ -36,6 +36,9 @@ model User {
   firmMemberships    FirmMembership[]
   newsPosts          NewsPost[]          @relation("NewsAuthor")
   firmNews           FirmNews[]          @relation("FirmNewsAuthor")
+  runsCompanies      Company[]           @relation("CompanyCEO")
+  ipoSubscriptions   IpoSubscription[]
+  pressReleases      PressRelease[]      @relation("PressAuthor")
 }
 
 model Account {
@@ -74,17 +77,61 @@ model VerificationToken {
 }
 
 model Company {
-  id           String        @id @default(cuid())
-  symbol       String        @unique
-  name         String
-  createdAt    DateTime      @default(now())
-  prices       PricePoint[]
-  holdings     Holding[]
-  transactions Transaction[]
-  sellOffers   SellOffer[]
-  firmHoldings FirmHolding[]
+  id          String   @id @default(cuid())
+  symbol      String   @unique
+  name        String
+  description String?
+  sector      String?
+  /// PRE_IPO (taking subscriptions), LISTED (trading), CANCELLED (IPO called off)
+  status      String   @default("LISTED")
+  /// The player who runs the company from the corporate dashboard.
+  ceoId       String?
+  createdAt   DateTime @default(now())
+
+  // ── Live market ────────────────────────────────────────────────────────
+  /// Price at priceAnchorAt, before mean reversion and the minute-to-minute
+  /// wiggle are applied. Every trade re-anchors it.
+  basePrice         Float    @default(100)
+  priceAnchorAt     DateTime @default(now())
+  /// Share count fundamentals are divided by. Fixed at IPO.
+  sharesOutstanding Int      @default(100)
+  /// Seeds the deterministic price wiggle so each company moves differently.
+  noiseSeed         Int      @default(0)
+  isHalted          Boolean  @default(false)
+
+  // ── IPO ────────────────────────────────────────────────────────────────
+  ipoPrice     Float?
+  /// Most shares the IPO will sell; null means no cap.
+  ipoMaxShares Int?
+  /// Least the IPO must raise before it can list.
+  ipoMinRaise  Float?
+  listedAt     DateTime?
+
+  // ── Corporate ──────────────────────────────────────────────────────────
+  /// Treasury. Starts as whatever the IPO raised.
+  cash            Float    @default(0)
+  /// Production has been credited to `cash` up to this moment.
+  lastAccruedAt   DateTime @default(now())
+  lifetimeRevenue Float    @default(0)
+
+  ceo           User?             @relation("CompanyCEO", fields: [ceoId], references: [id], onDelete: SetNull)
+  prices        PricePoint[]
+  holdings      Holding[]
+  transactions  Transaction[]
+  sellOffers    SellOffer[]
+  firmHoldings  FirmHolding[]
+  marketEvents  MarketEvent[]
+  subscriptions IpoSubscription[]
+  factories     Factory[]
+  ledger        CompanyLedger[]
+  pressReleases PressRelease[]
+
+  @@index([status])
+  @@index([ceoId])
 }
 
+/// Legacy per-period prices from before the live market. Read only: they were
+/// copied into MarketEvent so old history still charts.
 model PricePoint {
   id                String   @id @default(cuid())
   label             String
@@ -341,4 +388,109 @@ model FirmNews {
   author User @relation("FirmNewsAuthor", fields: [authorId], references: [id], onDelete: Cascade)
 
   @@index([firmId, createdAt])
+}
+
+/// One row per thing that moved a stock: a market order, an IPO, a dividend,
+/// a factory build, an operator grant. Charts and volume are built
+/// from these, so the price at any past moment can be recomputed.
+model MarketEvent {
+  id             String   @id @default(cuid())
+  companyId      String
+  at             DateTime @default(now())
+  /// BUY, SELL, IPO, DIVIDEND, CORPORATE, ADJUST
+  kind           String
+  /// Shares that changed hands (0 for events that are not trades).
+  shares         Int      @default(0)
+  /// Average price paid per share, for trades.
+  fillPrice      Float?
+  priceBefore    Float
+  priceAfter     Float
+  /// basePrice and fair value right after the event; the anchor for charts.
+  basePriceAfter Float
+  fairAfter      Float
+  /// Cash that moved, in dollars.
+  amount         Float    @default(0)
+  userId         String?
+  firmId         String?
+  note           String?
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, at])
+  @@index([at])
+}
+
+/// Cash committed to a company before it lists. Becomes shares at the IPO.
+model IpoSubscription {
+  id        String   @id @default(cuid())
+  companyId String
+  userId    String
+  shares    Int
+  amount    Float
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, userId])
+}
+
+model Factory {
+  id        String   @id @default(cuid())
+  companyId String
+  /// Key into the factory catalog in src/lib/corp.ts.
+  type      String
+  level     Int      @default(1)
+  /// Cash spent on it so far, build plus upgrades. Half comes back as book value.
+  invested  Float
+  /// Starts producing at this moment.
+  readyAt   DateTime
+  createdAt DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId])
+}
+
+/// Every discrete movement of a company's treasury.
+model CompanyLedger {
+  id        String   @id @default(cuid())
+  companyId String
+  /// IPO, BUILD, UPGRADE, DEMOLISH, DIVIDEND, GRANT, PRODUCTION
+  kind      String
+  /// Positive into the treasury, negative out of it.
+  amount    Float
+  note      String?
+  actorId   String?
+  createdAt DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, createdAt])
+}
+
+/// Announcements a CEO publishes to the market.
+model PressRelease {
+  id        String   @id @default(cuid())
+  companyId String
+  authorId  String
+  title     String
+  body      String
+  createdAt DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  author  User    @relation("PressAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, createdAt])
+  @@index([createdAt])
+}
+
+/// Site-wide switches the operator flips. Always exactly one row, id "game".
+model GameState {
+  id         String    @id @default("game")
+  marketOpen Boolean   @default(true)
+  /// When the market last closed; production is frozen from then until it reopens.
+  closedAt   DateTime?
+  updatedAt  DateTime  @updatedAt
 }
